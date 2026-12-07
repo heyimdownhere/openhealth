@@ -25,14 +25,14 @@ removes overlaps between sources by its priority list.
 - [x] Home-screen steps widget (reads in the background where allowed, else last count)
 - [x] Own release + debug keys, encrypted backup in tower-configs
 - [ ] First GitHub release (0.1.0)
-- [ ] Month view
-- [ ] CSV export; local-only troubleshooting log (no health values), same rules as OpenPad
+- [x] Month view (calendar, tap a day)
+- [x] CSV export of daily steps; local-only troubleshooting log (no health values)
 - [ ] Later, if Samsung Health is dropped: own phone step counting (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION, sample every 15 min, survive reboots) writing `StepsRecord`
 
 ## 2. Watch data (Galaxy Watch 7)
 - [ ] **Via Health Connect first:** read what Samsung Health writes (steps, exercise, heart rate, sleep sessions, SpO2, weight/body fat if shared) and show it. Check which types Samsung actually writes on this phone
-- [ ] Heart rate: resting / daily range charts
-- [ ] Sleep: duration and stages (only if Samsung writes stages to Health Connect)
+- [x] Heart rate (resting, range, hourly low–high), sleep (duration + stages), blood oxygen: shown when Health Connect has them (optional permission, "See your watch data" card)
+- [ ] Confirm Samsung Health actually writes heart rate / sleep / SpO2 to Health Connect on this phone (none yet on 2026-12-07, though it has the write permissions)
 - [ ] **Own Wear OS app (later, replaces Samsung Health for the watch):**
   - [ ] Research Health Services on Wear OS: passive steps, heart rate, floors, calories; exercise tracking
   - [ ] Data path watch → phone without any cloud: Wearable Data Layer (Bluetooth, Google Play services) vs a direct BLE channel; check that Data Layer doesn't need the internet
@@ -45,7 +45,7 @@ removes overlaps between sources by its priority list.
 - [ ] Water and food log (simple, manual)
 - [ ] Stress / HRV trend (only from data the watch provides)
 - [ ] Goals and gentle reminders (local notifications only)
-- [ ] Home-screen widget: today's steps
+- [x] Home-screen widget: today's steps
 
 ## Not doing
 - Cloud sync, accounts, social/challenges, "AI" insights, ads, third-party SDKs

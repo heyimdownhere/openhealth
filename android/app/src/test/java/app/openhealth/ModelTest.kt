@@ -62,4 +62,24 @@ class ModelTest {
         assertNull(fmtPace(900, null, true))
         assertEquals("just now", fmtAgo(10)); assertEquals("5 min ago", fmtAgo(300))
     }
+
+    @Test fun `sleep summary groups stages and leaves out awake time`() {
+        val S = androidx.health.connect.client.records.SleepSessionRecord
+        val (asleep, stages) = sleepSummary(8 * 3600, listOf(
+            StageSpan(S.STAGE_TYPE_DEEP, 3600), StageSpan(S.STAGE_TYPE_LIGHT, 4 * 3600),
+            StageSpan(S.STAGE_TYPE_REM, 5400), StageSpan(S.STAGE_TYPE_AWAKE, 1200), StageSpan(S.STAGE_TYPE_AWAKE_IN_BED, 600)))
+        assertEquals(60 + 240 + 90L, asleep)
+        assertEquals(listOf("Deep", "Light", "REM", "Awake"), stages.map { it.name })
+        assertEquals(30L, stages.last().minutes)
+        assertEquals(480L to emptyList<StageMinutes>(), sleepSummary(8 * 3600, emptyList()))
+    }
+
+    @Test fun `month grid starts on Monday`() {
+        val g = monthGrid(java.time.YearMonth.of(2026, 12)) // Dec 1 2026 is a Tuesday
+        assertNull(g[0]); assertEquals(LocalDate.of(2026, 12, 1), g[1]); assertEquals(32, g.size)
+    }
+
+    @Test fun csv() {
+        assertEquals("date,steps\n2026-12-06,5\n2026-12-07,9\n", stepsCsv(hist(5, 9)))
+    }
 }

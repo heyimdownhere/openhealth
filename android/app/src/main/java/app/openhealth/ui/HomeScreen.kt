@@ -100,7 +100,7 @@ fun HomeScreen(state: AppState, actions: Actions) {
             Days(state, actions) { showSettings = true }
         }
     }
-    if (showSettings) SettingsSheet(state.settings, actions::setSettings) { showSettings = false }
+    if (showSettings) SettingsSheet(state.settings, actions) { showSettings = false }
 }
 
 @Composable
@@ -149,6 +149,7 @@ private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
         scope.launch { pager.animateScrollToPage(page) }
     }
     val selected = dateOf(pager.currentPage)
+    var month by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val now by produceState(Instant.now()) { while (true) { value = Instant.now(); delay(30_000) } }
     val title = when (selected) {
         today -> "Today"
@@ -172,7 +173,7 @@ private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     val v = state.days[date]
                     when {
-                        v != null -> DayContent(v, date == today, state, actions, ::go)
+                        v != null -> DayContent(v, date == today, state, actions, ::go, month) { month = it }
                         state.failedDays[date] != null -> {
                             Hint("Couldn't read this day: ${state.failedDays[date]}")
                             PadButton("Try again", actions::refresh, Modifier.fillMaxWidth())
@@ -190,7 +191,10 @@ private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
 }
 
 @Composable
-private fun ColumnScope.DayContent(v: DayView, isToday: Boolean, state: AppState, actions: Actions, go: (LocalDate) -> Unit) {
+private fun ColumnScope.DayContent(
+    v: DayView, isToday: Boolean, state: AppState, actions: Actions, go: (LocalDate) -> Unit,
+    month: Boolean, setMonth: (Boolean) -> Unit,
+) {
     val s = state.settings
     val d = v.day
     if (isToday && state.samsungInstalled && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
@@ -202,9 +206,21 @@ private fun ColumnScope.DayContent(v: DayView, isToday: Boolean, state: AppState
             d.totalKcal?.let { "${fmtInt(Math.round(it))} total" }, Modifier.weight(1f))
         Tile("WORKOUTS", fmtMinutes(d.workoutMinutes ?: 0), null, null, Modifier.weight(1f))
     }
-    val week = weekEnding(state.history, d.date)
-    Week(week, s.goal, d.date, go)
-    WeekSummary(state.history, week, s.goal)
+    v.vitals.sleep?.let { SleepCard(it) }
+    v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
+    if (v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
+    if (state.watchMissing) WatchCard(actions)
+    if (isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
+        Text("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.",
+            color = LocalPal.current.dim, fontSize = 13.sp)
+    Segmented(listOf(false to "Week", true to "Month"), month, setMonth)
+    if (month) {
+        Month(state.history, s.goal, d.date, go)
+    } else {
+        val week = weekEnding(state.history, d.date)
+        Week(week, s.goal, d.date, go)
+        WeekSummary(state.history, week, s.goal)
+    }
     Workouts(v.workouts, s, actions)
     Spacer(Modifier.height(72.dp)) // room for "Back to today"
 }
@@ -408,11 +424,14 @@ private fun WorkoutSheet(w: Workout, s: Settings, actions: Actions, onDismiss: (
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsSheet(s: Settings, onChange: (Int, Boolean, ThemeChoice) -> Unit, onDismiss: () -> Unit) {
+private fun SettingsSheet(s: Settings, actions: Actions, onDismiss: () -> Unit) {
     val pal = LocalPal.current
+    val onChange = actions::setSettings
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = pal.panel2, contentColor = pal.text) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Settings", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Label("DAILY STEP GOAL")
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -427,8 +446,168 @@ private fun SettingsSheet(s: Settings, onChange: (Int, Boolean, ThemeChoice) -> 
             Choices(listOf(true to "Miles", false to "Kilometres"), s.miles) { onChange(s.goal, it, s.theme) }
             Label("THEME")
             Choices(listOf(ThemeChoice.AUTO to "Auto", ThemeChoice.OLED to "OLED", ThemeChoice.NAVY to "Navy"), s.theme) { onChange(s.goal, s.miles, it) }
+            Label("YOUR DATA")
+            PadButton("Export daily steps (CSV)", actions::exportCsv, Modifier.fillMaxWidth())
+            Label("TROUBLESHOOTING LOG")
+            Text("App events only (no steps, heart rate or other health values). Stays on this phone unless you copy it.", color = pal.dim, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PadButton("Copy log", {
+                    clip.setText(androidx.compose.ui.text.AnnotatedString(actions.logText()))
+                    android.widget.Toast.makeText(ctx, "Log copied", android.widget.Toast.LENGTH_SHORT).show()
+                }, Modifier.weight(1f))
+                PadButton("Clear", actions::clearLog, Modifier.weight(1f))
+            }
             Text("OpenHealth only reads from Health Connect and has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
                 color = pal.dim, fontSize = 13.sp)
+        }
+    }
+}
+
+/** Offered when heart rate, sleep and blood oxygen aren't allowed yet. */
+@Composable
+private fun WatchCard(actions: Actions) {
+    val pal = LocalPal.current
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("See your watch data", fontWeight = FontWeight.SemiBold)
+        Text("Heart rate, sleep and blood oxygen from your Galaxy Watch, read from Health Connect. Read only, stays on this phone.", color = pal.dim, fontSize = 14.sp)
+        PadButton("Allow", actions::connect, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent)
+    }
+}
+
+private val sleepTime: DateTimeFormatter = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+
+@Composable
+private fun SleepCard(sl: app.openhealth.data.Sleep) {
+    val pal = LocalPal.current
+    val zone = ZoneId.systemDefault()
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp).semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("SLEEP")
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(fmtMinutes(sl.asleepMinutes), style = Numbers, fontSize = 30.sp)
+            Text("  ${sl.start.atZone(zone).format(sleepTime)} – ${sl.end.atZone(zone).format(sleepTime)} · ${sl.source}",
+                color = pal.dim, fontSize = 13.sp, modifier = Modifier.padding(bottom = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (sl.stages.isNotEmpty()) {
+            val total = sl.stages.sumOf { it.minutes }.coerceAtLeast(1)
+            // One bar split by stage; shades of the accent so they differ in lightness, not hue alone.
+            Row(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp))) {
+                sl.stages.forEach { st ->
+                    Box(Modifier.weight(st.minutes.toFloat() / total).fillMaxHeight().background(stageColor(st.name, pal)))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                sl.stages.forEach { st ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.width(8.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(stageColor(st.name, pal)))
+                        Text(" ${st.name} ${fmtMinutes(st.minutes)}", fontSize = 12.sp, color = pal.dim)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun stageColor(name: String, pal: Pal) = when (name) {
+    "Deep" -> pal.accent
+    "Light" -> pal.accent.copy(alpha = 0.55f)
+    "REM" -> pal.accent.copy(alpha = 0.3f)
+    "Asleep" -> pal.accent.copy(alpha = 0.7f)
+    else -> pal.dim
+}
+
+/** Today's heart rate: resting and range, plus each hour's low–high as a thin bar. */
+@Composable
+private fun HeartCard(h: app.openhealth.data.HeartDay, spo2: Double?) {
+    val pal = LocalPal.current
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("HEART RATE")
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.semantics(mergeDescendants = true) {}) {
+            h.resting?.let { Stat("$it", "resting bpm") }
+            if (h.min != null && h.max != null) Stat("${h.min}–${h.max}", "range bpm")
+            spo2?.let { Stat("%.0f%%".format(it), "blood oxygen") }
+        }
+        val lo = h.hours.filterNotNull().minOfOrNull { it.first } ?: return@Column
+        val hi = h.hours.filterNotNull().maxOf { it.second }.coerceAtLeast(lo + 1)
+        Canvas(Modifier.fillMaxWidth().height(64.dp).semantics { contentDescription = "Heart rate by hour, ${h.min} to ${h.max} bpm" }) {
+            val w = size.width / 24f
+            h.hours.forEachIndexed { i, p ->
+                if (p == null) return@forEachIndexed
+                val y1 = size.height * (1f - (p.second - lo).toFloat() / (hi - lo))
+                val y2 = size.height * (1f - (p.first - lo).toFloat() / (hi - lo))
+                drawLine(pal.accent, Offset(w * i + w / 2, y1), Offset(w * i + w / 2, maxOf(y2, y1 + 3.dp.toPx())),
+                    strokeWidth = (w * 0.5f).coerceAtMost(6.dp.toPx()), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+        }
+        Row { listOf("12 AM", "6 AM", "12 PM", "6 PM").forEach { Text(it, fontSize = 11.sp, color = pal.dim, modifier = Modifier.weight(1f)) } }
+    }
+}
+
+@Composable
+private fun Stat(value: String, label: String) {
+    Column {
+        Text(value, style = Numbers, fontSize = 24.sp)
+        Text(label, fontSize = 12.sp, color = LocalPal.current.dim)
+    }
+}
+
+/** The shown day's month as a calendar: filled days reached the goal, tinted days got part way. */
+@Composable
+private fun Month(history: List<DaySteps>, goal: Int, selected: LocalDate, onPick: (LocalDate) -> Unit) {
+    val pal = LocalPal.current
+    val ym = java.time.YearMonth.from(selected)
+    val by = remember(history) { history.associate { it.date to it.steps } }
+    val today = LocalDate.now()
+    val cells = app.openhealth.data.monthGrid(ym)
+    val tap = rememberTap()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label(ym.month.getDisplayName(TextStyle.FULL, Locale.getDefault()).uppercase() + " " + ym.year)
+        Row { java.time.DayOfWeek.entries.forEach { Text(it.getDisplayName(TextStyle.NARROW, Locale.getDefault()), fontSize = 12.sp, color = pal.dim,
+            modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
+        cells.chunked(7).forEach { week ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                (0 until 7).forEach { i ->
+                    val d = week.getOrNull(i)
+                    Box(Modifier.weight(1f).height(44.dp), contentAlignment = Alignment.Center) {
+                        if (d != null) {
+                            val steps = by[d] ?: 0
+                            val future = d.isAfter(today)
+                            val hit = steps >= goal
+                            val bg = when { future -> pal.bg; hit -> pal.accent; steps > 0 -> pal.accent.copy(alpha = 0.12f + 0.4f * (steps.toFloat() / goal).coerceAtMost(1f)); else -> pal.panel }
+                            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg)
+                                .then(if (d == selected) Modifier.background(pal.text.copy(alpha = 0.12f)) else Modifier)
+                                .then(if (future) Modifier else Modifier.clickable(role = Role.Button) { tap(); onPick(d) })
+                                .semantics(mergeDescendants = true) { contentDescription = "${d.dayOfMonth}: ${fmtInt(steps)} steps" },
+                                contentAlignment = Alignment.Center) {
+                                Text("${d.dayOfMonth}", fontSize = 14.sp,
+                                    fontWeight = if (d == selected) FontWeight.ExtraBold else FontWeight.Normal,
+                                    color = when { future -> pal.dim.copy(alpha = 0.5f); hit -> pal.onAccent; else -> pal.text })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val days = cells.filterNotNull().filter { !it.isAfter(today) }
+        val total = days.sumOf { by[it] ?: 0 }
+        val hits = days.count { (by[it] ?: 0) >= goal }
+        if (days.isNotEmpty()) Text("${fmtInt(total)} steps · goal reached on $hits of ${days.size} days", color = pal.dim, fontSize = 14.sp)
+    }
+}
+
+/** A compact two-way switch (lighter than the big Choices buttons). */
+@Composable
+private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onPick: (T) -> Unit) {
+    val pal = LocalPal.current
+    val tap = rememberTap()
+    Row(Modifier.clip(RoundedCornerShape(12.dp)).background(pal.panel).padding(3.dp)) {
+        options.forEach { (v, label) ->
+            val sel = v == selected
+            Box(Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(if (sel) pal.line else pal.panel)
+                .clickable(role = Role.Tab) { tap(); onPick(v) }.semantics { contentDescription = label + if (sel) ", selected" else "" },
+                contentAlignment = Alignment.Center) {
+                Text(label, fontSize = 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) pal.text else pal.dim)
+            }
         }
     }
 }

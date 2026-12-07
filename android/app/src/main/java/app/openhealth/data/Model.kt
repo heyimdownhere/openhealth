@@ -4,6 +4,7 @@
 package app.openhealth.data
 
 import androidx.health.connect.client.records.ExerciseSessionRecord as E
+import androidx.health.connect.client.records.SleepSessionRecord as S
 import java.time.Instant
 import java.time.LocalDate
 
@@ -38,8 +39,60 @@ data class Workout(val start: Instant, val end: Instant, val type: Int, val titl
 /** Totals recorded during one workout by the app that recorded it. */
 data class WorkoutStats(val steps: Long?, val meters: Double?, val activeKcal: Double?, val totalKcal: Double?)
 
+/** Heart rate for one day (from the watch, via Samsung Health). */
+data class HeartDay(
+    val resting: Long?, val min: Long?, val max: Long?, val avg: Long?,
+    /** Per hour of the day (0–23): lowest and highest bpm, or null when no reading. */
+    val hours: List<Pair<Long, Long>?>,
+)
+
+/** Minutes of one sleep stage group. */
+data class StageMinutes(val name: String, val minutes: Long)
+
+/** The night that ended on the shown day. */
+data class Sleep(val start: Instant, val end: Instant, val asleepMinutes: Long, val stages: List<StageMinutes>, val pkg: String) {
+    val source: String get() = sourceName(pkg)
+}
+
+/** Raw sleep stage: Health Connect stage type and its span in seconds. */
+data class StageSpan(val type: Int, val seconds: Long)
+
+/**
+ * Groups raw stages into Awake / REM / Light / Deep (plus "Asleep" for watches that
+ * only say "sleeping"). Asleep time leaves out awake and out-of-bed stages; with no
+ * stages it's the whole session.
+ */
+fun sleepSummary(sessionSeconds: Long, stages: List<StageSpan>): Pair<Long, List<StageMinutes>> {
+    if (stages.isEmpty()) return sessionSeconds / 60 to emptyList()
+    fun group(t: Int) = when (t) {
+        S.STAGE_TYPE_AWAKE, S.STAGE_TYPE_AWAKE_IN_BED, S.STAGE_TYPE_OUT_OF_BED -> "Awake"
+        S.STAGE_TYPE_REM -> "REM"
+        S.STAGE_TYPE_LIGHT -> "Light"
+        S.STAGE_TYPE_DEEP -> "Deep"
+        else -> "Asleep"
+    }
+    val by = stages.groupBy { group(it.type) }.mapValues { (_, l) -> l.sumOf { it.seconds } / 60 }
+    val order = listOf("Deep", "Light", "REM", "Asleep", "Awake")
+    val list = order.mapNotNull { n -> by[n]?.takeIf { it > 0 }?.let { StageMinutes(n, it) } }
+    return list.filter { it.name != "Awake" }.sumOf { it.minutes } to list
+}
+
+/** Watch data for a day; each part is null when there's none (or no permission). */
+data class Vitals(val heart: HeartDay?, val sleep: Sleep?, val spo2: Double?)
+
 /** One page of the day view. */
-data class DayView(val day: DayData, val workouts: List<Workout>)
+data class DayView(val day: DayData, val workouts: List<Workout>, val vitals: Vitals = Vitals(null, null, null))
+
+/** Days of [month] laid out Monday-first, with nulls before the 1st. */
+fun monthGrid(month: java.time.YearMonth): List<LocalDate?> {
+    val first = month.atDay(1)
+    val lead = first.dayOfWeek.value - 1
+    return List(lead) { null } + (1..month.lengthOfMonth()).map { month.atDay(it) }
+}
+
+/** CSV of daily steps, oldest first. */
+fun stepsCsv(history: List<DaySteps>): String =
+    "date,steps\n" + history.sortedBy { it.date }.joinToString("") { "${it.date},${it.steps}\n" }
 
 /** The 7 days ending on [end] (fewer if history doesn't reach back that far). */
 fun weekEnding(history: List<DaySteps>, end: LocalDate): List<DaySteps> =

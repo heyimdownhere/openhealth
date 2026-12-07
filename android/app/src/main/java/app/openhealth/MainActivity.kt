@@ -3,6 +3,9 @@ package app.openhealth
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import app.openhealth.data.stepsCsv
+import app.openhealth.log.AppLog
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -54,6 +57,8 @@ class AppState {
     /** Bumped when today's goal is first reached, to play the buzz once. */
     var celebrate by mutableIntStateOf(0)
     var samsungInstalled by mutableStateOf(false)
+    /** Watch data (heart rate, sleep, blood oxygen) isn't allowed yet: offer it. */
+    var watchMissing by mutableStateOf(false)
 }
 
 const val HISTORY_DAYS = 366
@@ -64,12 +69,29 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy { Prefs(this) }
     private val state = AppState()
 
-    private val askAccess = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { reload() }
+    private val log by lazy { AppLog(java.io.File(filesDir, "log.txt")) }
+
+    private val askAccess = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { got ->
+        log.add("hc.access", "granted" to got.size)
+        state.days.clear()
+        reload()
+    }
+
+    private val saveCsv = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val rows = state.history.size
+        runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(stepsCsv(state.history).toByteArray()) } }
+            .onSuccess { log.add("export.csv", "rows" to rows); toast("Saved $rows days") }
+            .onFailure { log.add("export.error", "kind" to it.javaClass.simpleName); toast("Couldn't save the file") }
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         state.settings = Settings(prefs.goal, prefs.miles, prefs.theme)
+        log.add("app.start", "v" to BuildConfig.VERSION_NAME, "sdk" to android.os.Build.VERSION.SDK_INT)
         setContent {
             AppTheme(palFor(state.settings.theme)) {
                 HomeScreen(state, object : Actions {
@@ -80,7 +102,10 @@ class MainActivity : ComponentActivity() {
                     override fun openSamsung() {
                         packageManager.getLaunchIntentForPackage(SAMSUNG)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     }
-                    override fun goalReached() = Toast.makeText(this@MainActivity, "Daily goal reached", Toast.LENGTH_SHORT).show()
+                    override fun goalReached() = toast("Daily goal reached")
+                    override fun exportCsv() = saveCsv.launch("openhealth-steps-${LocalDate.now()}.csv")
+                    override fun logText(): String = log.text()
+                    override fun clearLog() { log.clear(); toast("Log cleared") }
                     override fun setSettings(goal: Int, miles: Boolean, theme: ThemeChoice) {
                         prefs.goal = goal; prefs.miles = miles; prefs.theme = theme
                         state.settings = Settings(prefs.goal, miles, theme)
@@ -109,14 +134,18 @@ class MainActivity : ComponentActivity() {
                 !repo.available -> Access.Unavailable
                 !runCatching { repo.hasAccess() }.getOrDefault(false) -> Access.Needed
                 else -> runCatching {
+                    state.watchMissing = !repo.granted().containsAll(HealthRepo.WATCH)
+                    val t0 = System.currentTimeMillis()
                     state.history = repo.history(HISTORY_DAYS)
+                    log.add("hc.history", "ms" to System.currentTimeMillis() - t0)
                     // Keep pages already shown on screen; refresh today and drop the rest.
                     val keep = state.days.keys.toList()
                     state.days.clear(); state.failedDays.clear()
                     (keep + LocalDate.now()).distinct().forEach { loadDay(it) }
                     state.updatedAt = Instant.now()
                     Access.Ready
-                }.getOrElse { Access.Failed(it.message ?: "Couldn't read Health Connect") }
+                }.onSuccess { log.add("hc.load", "days" to state.days.size) }
+                    .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.error", "kind" to it.javaClass.simpleName); Access.Failed(it.message ?: "Couldn't read Health Connect") }
             }
         } finally {
             state.refreshing = false
@@ -131,12 +160,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun load1(date: LocalDate) {
+        val t0 = System.currentTimeMillis()
         runCatching { repo.day(date) }
+            .also { r -> r.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it } }
+            .also { log.add("hc.day", "ms" to System.currentTimeMillis() - t0, "vitalsMs" to repo.lastVitalsMs) }
             .onSuccess { v ->
                 state.days[date] = v
+                if (date == LocalDate.now()) log.add("hc.vitals", "heart" to (v.vitals.heart != null), "sleep" to (v.vitals.sleep != null), "spo2" to (v.vitals.spo2 != null), "err" to (repo.lastVitalsError ?: "none"))
                 if (date == LocalDate.now()) today(v)
             }
-            .onFailure { state.failedDays[date] = it.message ?: "Couldn't read this day" }
+            .onFailure { log.add("hc.dayerror", "kind" to it.javaClass.simpleName); state.failedDays[date] = it.message ?: "Couldn't read this day" }
     }
 
     private fun today(v: DayView) {
@@ -159,4 +192,7 @@ interface Actions {
     fun openSamsung()
     fun goalReached()
     fun setSettings(goal: Int, miles: Boolean, theme: ThemeChoice)
+    fun exportCsv()
+    fun logText(): String
+    fun clearLog()
 }

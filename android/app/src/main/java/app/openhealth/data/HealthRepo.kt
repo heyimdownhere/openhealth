@@ -10,6 +10,12 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.request.AggregateGroupByDurationRequest
+import java.time.Duration
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
@@ -37,6 +43,14 @@ class HealthRepo(private val ctx: Context) {
             HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
             HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         )
+
+        /** Watch data (heart rate, sleep, blood oxygen): optional, shown when allowed. */
+        val WATCH: Set<String> = setOf(
+            HealthPermission.getReadPermission(HeartRateRecord::class),
+            HealthPermission.getReadPermission(RestingHeartRateRecord::class),
+            HealthPermission.getReadPermission(SleepSessionRecord::class),
+            HealthPermission.getReadPermission(OxygenSaturationRecord::class),
+        )
     }
 
     private fun feature(f: Int) = runCatching {
@@ -50,11 +64,60 @@ class HealthRepo(private val ctx: Context) {
      */
     fun permissions(): Set<String> = buildSet {
         addAll(CORE)
+        addAll(WATCH)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
     }
 
-    suspend fun hasAccess(): Boolean = client.permissionController.getGrantedPermissions().containsAll(CORE)
+    /** How long the last vitals read took (for the troubleshooting log). */
+    @Volatile var lastVitalsMs = 0L
+    @Volatile var lastVitalsError: String? = null
+
+    suspend fun granted(): Set<String> = client.permissionController.getGrantedPermissions()
+
+    suspend fun hasAccess(): Boolean = granted().containsAll(CORE)
+
+    /** Heart rate, last night's sleep and blood oxygen for [date]; parts not allowed or empty are null. */
+    suspend fun vitals(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Vitals {
+        val range = range(date, zone)
+        fun ok(r: kotlin.reflect.KClass<out androidx.health.connect.client.records.Record>) =
+            HealthPermission.getReadPermission(r) in granted
+        val heart = if (!ok(HeartRateRecord::class)) null else runCatching {
+            val a = client.aggregate(AggregateRequest(setOf(HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX, HeartRateRecord.BPM_AVG), range))
+            val min = a[HeartRateRecord.BPM_MIN] ?: return@runCatching null
+            val start = date.atStartOfDay(zone).toInstant()
+            val hours = arrayOfNulls<Pair<Long, Long>>(24)
+            client.aggregateGroupByDuration(AggregateGroupByDurationRequest(
+                setOf(HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX), range, Duration.ofHours(1),
+            )).forEach { g ->
+                val h = Duration.between(start, g.startTime).toHours().toInt()
+                val lo = g.result[HeartRateRecord.BPM_MIN]; val hi = g.result[HeartRateRecord.BPM_MAX]
+                if (h in 0..23 && lo != null && hi != null) hours[h] = lo to hi
+            }
+            val resting = if (!ok(RestingHeartRateRecord::class)) null else
+                client.aggregate(AggregateRequest(setOf(RestingHeartRateRecord.BPM_AVG), range))[RestingHeartRateRecord.BPM_AVG]
+            HeartDay(resting, min, a[HeartRateRecord.BPM_MAX], a[HeartRateRecord.BPM_AVG], hours.toList())
+        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull()
+        val sleep = if (!ok(SleepSessionRecord::class)) null else runCatching {
+            // The night that ended on this day: sessions from the evening before, ending today.
+            val from = date.minusDays(1).atTime(12, 0).atZone(zone).toInstant()
+            val dayStart = date.atStartOfDay(zone).toInstant()
+            val dayEnd = date.plusDays(1).atStartOfDay(zone).toInstant()
+            client.readRecords(ReadRecordsRequest(SleepSessionRecord::class, TimeRangeFilter.between(from, minOf(dayEnd, Instant.now()))))
+                .records.filter { !it.endTime.isBefore(dayStart) && it.endTime.isBefore(dayEnd) }
+                .maxByOrNull { Duration.between(it.startTime, it.endTime) }
+                ?.let { r ->
+                    val (asleep, stages) = sleepSummary(Duration.between(r.startTime, r.endTime).seconds,
+                        r.stages.map { StageSpan(it.stage, Duration.between(it.startTime, it.endTime).seconds) })
+                    Sleep(r.startTime, r.endTime, asleep, stages, r.metadata.dataOrigin.packageName)
+                }
+        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull()
+        val spo2 = if (!ok(OxygenSaturationRecord::class)) null else runCatching {
+            client.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, range)).records
+                .map { it.percentage.value }.takeIf { it.isNotEmpty() }?.average()
+        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull()
+        return Vitals(heart, sleep, spo2)
+    }
 
     private fun range(date: LocalDate, zone: ZoneId): TimeRangeFilter {
         val start = date.atStartOfDay(zone).toInstant()
@@ -63,6 +126,7 @@ class HealthRepo(private val ctx: Context) {
     }
 
     suspend fun day(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): DayView {
+        val granted = granted()
         val range = range(date, zone)
         val r = client.aggregate(AggregateRequest(
             setOf(StepsRecord.COUNT_TOTAL, DistanceRecord.DISTANCE_TOTAL, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
@@ -85,7 +149,10 @@ class HealthRepo(private val ctx: Context) {
         )
         val workouts = client.readRecords(ReadRecordsRequest(ExerciseSessionRecord::class, range, ascendingOrder = false, pageSize = 50))
             .records.map { Workout(it.startTime, it.endTime, it.exerciseType, it.title, it.metadata.dataOrigin.packageName) }
-        return DayView(day, workouts)
+        val t = System.currentTimeMillis()
+        val v = vitals(date, granted, zone)
+        lastVitalsMs = System.currentTimeMillis() - t
+        return DayView(day, workouts, v)
     }
 
     /** De-duplicated steps per day for the last [days] days, today last. One query. */
