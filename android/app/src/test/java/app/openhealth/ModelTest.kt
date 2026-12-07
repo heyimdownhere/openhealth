@@ -18,6 +18,7 @@ class ModelTest {
         assertEquals("Samsung Health", sourceName("com.sec.android.app.shealth"))
         assertEquals("OpenPad", sourceName("app.openpad.debug"))
         assertEquals("com.example.x", sourceName("com.example.x"))
+        assertEquals("This phone", sourceName("com.android.healthconnect.phone.je8f9dac872be3aaab20b897ae2c2e844"))
     }
 
     @Test fun `workout naming and minutes`() {

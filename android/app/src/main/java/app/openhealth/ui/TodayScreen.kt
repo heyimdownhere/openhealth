@@ -143,7 +143,8 @@ private fun Sources(t: Today) {
         t.sources.forEach { src ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row {
-                    Text(src.name, modifier = Modifier.weight(1f))
+                    Text(src.name, modifier = Modifier.weight(1f).padding(end = 8.dp), maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Text(fmtInt(src.steps), style = Numbers, fontSize = 15.sp)
                 }
                 Bar(src.steps.toFloat() / max, height = 6)

@@ -39,6 +39,10 @@ fun overlap(total: Long, sources: List<SourceSteps>): Long = maxOf(0, sources.su
 /** Friendly names for the apps we expect; anything else shows its package. */
 fun sourceName(pkg: String): String = when {
     pkg == "com.sec.android.app.shealth" -> "Samsung Health"
+    // Android 16+: Health Connect's own step tracking from the phone's sensors.
+    // The package carries a per-device id (com.android.healthconnect.phone.<id>).
+    pkg.startsWith("com.android.healthconnect.phone") -> "This phone"
+    pkg.startsWith("com.android.healthconnect") || pkg.startsWith("com.google.android.healthconnect") -> "Health Connect"
     pkg.startsWith("app.openpad") -> "OpenPad"
     pkg.startsWith("com.alltrails") -> "AllTrails"
     pkg == "com.google.android.apps.fitness" -> "Google Fit"
