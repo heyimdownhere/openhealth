@@ -200,7 +200,7 @@ private fun ColumnScope.DayContent(v: DayView, isToday: Boolean, state: AppState
         Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", null, Modifier.weight(1f))
         Tile("ACTIVE CAL", d.activeKcal?.let { fmtInt(Math.round(it)) } ?: "–", "kcal",
             d.totalKcal?.let { "${fmtInt(Math.round(it))} total" }, Modifier.weight(1f))
-        Tile("WORKOUTS", fmtMinutes(d.workoutMinutes), null, null, Modifier.weight(1f))
+        Tile("WORKOUTS", fmtMinutes(d.workoutMinutes ?: 0), null, null, Modifier.weight(1f))
     }
     val week = weekEnding(state.history, d.date)
     Week(week, s.goal, d.date, go)

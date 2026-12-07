@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
                 HomeScreen(state, object : Actions {
                     override fun connect() = askAccess.launch(repo.permissions())
                     override fun refresh() = reload()
-                    override fun loadDay(date: LocalDate) { lifecycleScope.launch { loadDay(date) } }
+                    override suspend fun loadDay(date: LocalDate) = this@MainActivity.loadDay(date)
                     override suspend fun workoutStats(w: Workout): WorkoutStats? = runCatching { repo.workoutStats(w) }.getOrNull()
                     override fun openSamsung() {
                         packageManager.getLaunchIntentForPackage(SAMSUNG)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -123,8 +123,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val inFlight = mutableSetOf<LocalDate>()
+
     private suspend fun loadDay(date: LocalDate) {
-        if (state.days.containsKey(date)) return
+        if (state.days.containsKey(date) || !inFlight.add(date)) return
+        try { load1(date) } finally { inFlight.remove(date) }
+    }
+
+    private suspend fun load1(date: LocalDate) {
         runCatching { repo.day(date) }
             .onSuccess { v ->
                 state.days[date] = v
@@ -148,7 +154,7 @@ class MainActivity : ComponentActivity() {
 interface Actions {
     fun connect()
     fun refresh()
-    fun loadDay(date: LocalDate)
+    suspend fun loadDay(date: LocalDate)
     suspend fun workoutStats(w: Workout): WorkoutStats?
     fun openSamsung()
     fun goalReached()
