@@ -8,13 +8,19 @@ Connect as the hub, easy/small/quick.
 - [ ] Keep its Health Connect access (it writes phone + watch steps; it never reads other apps' steps)
 - [ ] Health Connect → Steps → Data sources and priority: decide watch vs phone vs OpenPad order
 
-## 1. Phone app MVP: daily activity
-- [ ] New Android app (Kotlin + Compose, minSdk 33, no INTERNET permission, release key like OpenPad)
-- [ ] Phone steps from the hardware step counter (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION): sample every 15 min, survive reboots (counter resets), write `StepsRecord` to Health Connect
-- [ ] Today screen: steps vs goal, distance, active time, calories, from Health Connect (all sources, deduplicated)
-- [ ] Week / month history charts
-- [ ] Exercise list: sessions from Health Connect (OpenPad treadmill walks, watch workouts, AllTrails)
+## 1. Phone app MVP: daily activity (read-only from Health Connect)
+Data comes only from Samsung Health (phone + watch) and OpenPad via Health
+Connect. OpenHealth writes nothing, so it can't double count. Health Connect
+removes overlaps between sources by its priority list.
+- [x] New Android app (Kotlin + Compose, minSdk 33, no INTERNET permission; debug build `app.openhealth.debug`)
+- [x] Today screen: de-duplicated steps vs goal, per-source breakdown with "counted once" overlap, distance, calories, workout time
+- [x] Last 7 days bar chart
+- [x] Workouts list (last 14 days) with source app
+- [x] Settings: goal, miles / km, theme
+- [ ] Release key + encrypted backup in tower-configs (like OpenPad) before the first release
+- [ ] Month view
 - [ ] CSV export; local-only troubleshooting log (no health values), same rules as OpenPad
+- [ ] Later, if Samsung Health is dropped: own phone step counting (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION, sample every 15 min, survive reboots) writing `StepsRecord`
 
 ## 2. Watch data (Galaxy Watch 7)
 - [ ] **Via Health Connect first:** read what Samsung Health writes (steps, exercise, heart rate, sleep sessions, SpO2, weight/body fat if shared) and show it. Check which types Samsung actually writes on this phone

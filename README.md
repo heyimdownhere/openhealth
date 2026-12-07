@@ -5,7 +5,9 @@ Health without the cloud sync, accounts, ads, "AI coaching" or data sharing.
 Sister project to [OpenPad](https://github.com/heyimdownhere/openpad) (the
 WalkingPad controller), and shares its rules.
 
-**Status:** planning. Nothing is built yet. See [TODO.md](TODO.md).
+**Status:** phase 1 in progress: a read-only Today screen from Health Connect. See [TODO.md](TODO.md).
+
+Build and install: `android/install.sh debug` (separate "OpenHealth Debug" app), `android/install.sh test` for unit tests.
 
 ## Principles
 1. **Nothing leaves the phone.** No internet permission, no accounts, no
@@ -20,7 +22,7 @@ WalkingPad controller), and shares its rules.
 
 | Source | Path | When |
 |---|---|---|
-| Phone steps | the phone's hardware step counter, read by OpenHealth | phase 1 |
+| Phone steps | Samsung Health → Health Connect (own step counting later, only if Samsung Health is dropped) | phase 1 |
 | Treadmill walks | OpenPad → Health Connect | already works (OpenPad 0.3.0) |
 | Galaxy Watch 7 | Samsung Health (locked down, local only) → Health Connect | phase 2 |
 | Galaxy Watch 7, without Samsung Health | own Wear OS app (Health Services) | later, see TODO |
