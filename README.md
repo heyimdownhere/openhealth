@@ -1,0 +1,34 @@
+# OpenHealth
+
+A private, local-only health app for Android: the useful parts of Samsung
+Health without the cloud sync, accounts, ads, "AI coaching" or data sharing.
+Sister project to [OpenPad](https://github.com/heyimdownhere/openpad) (the
+WalkingPad controller), and shares its rules.
+
+**Status:** planning. Nothing is built yet. See [TODO.md](TODO.md).
+
+## Principles
+1. **Nothing leaves the phone.** No internet permission, no accounts, no
+   analytics, no cloud backup, no AI services. Export is a file you choose to save.
+2. **Health Connect is the hub.** Android's on-device health store (built in
+   since Android 14). OpenHealth reads and writes there, so OpenPad, the watch
+   and other apps all meet in one local place.
+3. **Easy, small, quick.** One clear daily screen. No frameworks beyond what
+   Android needs (Kotlin + Compose, like OpenPad).
+
+## How data gets in
+
+| Source | Path | When |
+|---|---|---|
+| Phone steps | the phone's hardware step counter, read by OpenHealth | phase 1 |
+| Treadmill walks | OpenPad → Health Connect | already works (OpenPad 0.3.0) |
+| Galaxy Watch 7 | Samsung Health (locked down, local only) → Health Connect | phase 2 |
+| Galaxy Watch 7, without Samsung Health | own Wear OS app (Health Services) | later, see TODO |
+
+## Honest limits
+- **Watch data needs a bridge.** Today only Samsung Health syncs the Galaxy
+  Watch's data to the phone. Dropping it entirely needs our own watch app.
+- **Some Samsung features can't be copied.** ECG and blood pressure are
+  regulated medical apps tied to Samsung's certification. Sleep stages, energy
+  score and body composition use Samsung's own algorithms or sensor SDKs that
+  need Samsung's approval. The TODO tracks what's realistic.

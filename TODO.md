@@ -1,0 +1,38 @@
+# OpenHealth TODO
+
+Judge every item against the principles in the README: local only, Health
+Connect as the hub, easy/small/quick.
+
+## 0. Lock down Samsung Health meanwhile (no code)
+- [ ] Samsung Health → Settings: turn off Samsung Cloud sync, data sharing, research and personalized content
+- [ ] Keep its Health Connect access (it writes phone + watch steps; it never reads other apps' steps)
+- [ ] Health Connect → Steps → Data sources and priority: decide watch vs phone vs OpenPad order
+
+## 1. Phone app MVP: daily activity
+- [ ] New Android app (Kotlin + Compose, minSdk 33, no INTERNET permission, release key like OpenPad)
+- [ ] Phone steps from the hardware step counter (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION): sample every 15 min, survive reboots (counter resets), write `StepsRecord` to Health Connect
+- [ ] Today screen: steps vs goal, distance, active time, calories, from Health Connect (all sources, deduplicated)
+- [ ] Week / month history charts
+- [ ] Exercise list: sessions from Health Connect (OpenPad treadmill walks, watch workouts, AllTrails)
+- [ ] CSV export; local-only troubleshooting log (no health values), same rules as OpenPad
+
+## 2. Watch data (Galaxy Watch 7)
+- [ ] **Via Health Connect first:** read what Samsung Health writes (steps, exercise, heart rate, sleep sessions, SpO2, weight/body fat if shared) and show it. Check which types Samsung actually writes on this phone
+- [ ] Heart rate: resting / daily range charts
+- [ ] Sleep: duration and stages (only if Samsung writes stages to Health Connect)
+- [ ] **Own Wear OS app (later, replaces Samsung Health for the watch):**
+  - [ ] Research Health Services on Wear OS: passive steps, heart rate, floors, calories; exercise tracking
+  - [ ] Data path watch → phone without any cloud: Wearable Data Layer (Bluetooth, Google Play services) vs a direct BLE channel; check that Data Layer doesn't need the internet
+  - [ ] Battery impact of passive monitoring vs Samsung's own
+  - [ ] Samsung Health Sensor SDK (raw PPG, skin temperature, BIA): needs Samsung partner approval; check terms and whether data can stay local
+  - [ ] Decide what to drop: ECG and blood pressure are certified Samsung apps (not replaceable); sleep staging and energy score are Samsung algorithms
+
+## 3. More Samsung Health features (pick by value)
+- [ ] Weight and body composition (manual entry, or from the watch's BIA if the SDK allows)
+- [ ] Water and food log (simple, manual)
+- [ ] Stress / HRV trend (only from data the watch provides)
+- [ ] Goals and gentle reminders (local notifications only)
+- [ ] Home-screen widget: today's steps
+
+## Not doing
+- Cloud sync, accounts, social/challenges, "AI" insights, ads, third-party SDKs
