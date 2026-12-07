@@ -24,7 +24,7 @@ removes overlaps between sources by its priority list.
 - [x] "Samsung Health hasn't shared steps today" card with Open Samsung Health
 - [x] Home-screen steps widget (reads in the background where allowed, else last count)
 - [x] Own release + debug keys, encrypted backup in tower-configs
-- [ ] First GitHub release (0.1.0)
+- [x] First GitHub release (0.1.0)
 - [x] Month view (calendar, tap a day)
 - [x] CSV export of daily steps; local-only troubleshooting log (no health values)
 - [ ] Later, if Samsung Health is dropped: own phone step counting (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION, sample every 15 min, survive reboots) writing `StepsRecord`
