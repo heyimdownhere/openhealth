@@ -15,9 +15,16 @@ removes overlaps between sources by its priority list.
 - [x] New Android app (Kotlin + Compose, minSdk 33, no INTERNET permission; debug build `app.openhealth.debug`)
 - [x] Today screen: de-duplicated steps vs goal, per-source breakdown with "counted once" overlap, distance, calories, workout time
 - [x] Last 7 days bar chart
-- [x] Workouts list (last 14 days) with source app
-- [x] Settings: goal, miles / km, theme
-- [ ] Release key + encrypted backup in tower-configs (like OpenPad) before the first release
+- [x] Workouts list with source app; tap for details (distance, steps, pace, calories)
+- [x] Settings: goal stepper (500 steps), miles / km, theme
+- [x] Swipe between days (back a year), tap a week bar to jump, "Back to today"
+- [x] Pull to refresh, "Updated x min ago"
+- [x] Goal line on the chart, goal streak + weekly average, one buzz when the goal is reached
+- [x] Active calories with total underneath
+- [x] "Samsung Health hasn't shared steps today" card with Open Samsung Health
+- [x] Home-screen steps widget (reads in the background where allowed, else last count)
+- [x] Own release + debug keys, encrypted backup in tower-configs
+- [ ] First GitHub release (0.1.0)
 - [ ] Month view
 - [ ] CSV export; local-only troubleshooting log (no health values), same rules as OpenPad
 - [ ] Later, if Samsung Health is dropped: own phone step counting (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION, sample every 15 min, survive reboots) writing `StepsRecord`
