@@ -11,12 +11,14 @@ data class SourceSteps(val pkg: String, val steps: Long) {
     val name get() = sourceName(pkg)
 }
 
-data class Today(
-    /** Steps after Health Connect's de-duplication: the number to trust. */
+/** One day's totals. Steps are after Health Connect's de-duplication: the number to trust. */
+data class DayData(
+    val date: LocalDate,
     val steps: Long,
     val meters: Double?,
-    val kcal: Double?,
-    val activeMinutes: Long?,
+    val activeKcal: Double?,
+    val totalKcal: Double?,
+    val workoutMinutes: Long?,
     /** Each app's own count, before de-duplication. */
     val sources: List<SourceSteps>,
 ) {
@@ -28,11 +30,52 @@ data class DaySteps(val date: LocalDate, val steps: Long)
 
 data class Workout(val start: Instant, val end: Instant, val type: Int, val title: String?, val pkg: String) {
     val minutes: Long get() = maxOf(0, (end.epochSecond - start.epochSecond) / 60)
+    val seconds: Long get() = maxOf(0, end.epochSecond - start.epochSecond)
     val name: String get() = title?.takeIf { it.isNotBlank() } ?: exerciseName(type)
     val source: String get() = sourceName(pkg)
 }
 
-data class Snapshot(val today: Today, val week: List<DaySteps>, val workouts: List<Workout>)
+/** Totals recorded during one workout by the app that recorded it. */
+data class WorkoutStats(val steps: Long?, val meters: Double?, val activeKcal: Double?, val totalKcal: Double?)
+
+/** One page of the day view. */
+data class DayView(val day: DayData, val workouts: List<Workout>)
+
+/** The 7 days ending on [end] (fewer if history doesn't reach back that far). */
+fun weekEnding(history: List<DaySteps>, end: LocalDate): List<DaySteps> =
+    history.filter { !it.date.isAfter(end) && it.date.isAfter(end.minusDays(7)) }.sortedBy { it.date }
+
+/**
+ * Days in a row at goal, counting back from today. Today counts once it's
+ * reached; until then the streak runs to yesterday, so it doesn't reset each morning.
+ */
+fun streak(history: List<DaySteps>, goal: Int, today: LocalDate): Int {
+    val by = history.associate { it.date to it.steps }
+    var d = if ((by[today] ?: 0) >= goal) today else today.minusDays(1)
+    var n = 0
+    while ((by[d] ?: 0) >= goal) { n++; d = d.minusDays(1) }
+    return n
+}
+
+/** Average steps over the completed days of [week] (today is left out: it isn't over). */
+fun average(week: List<DaySteps>, today: LocalDate): Long? =
+    week.filter { it.date.isBefore(today) }.takeIf { it.isNotEmpty() }?.let { l -> l.sumOf { it.steps } / l.size }
+
+/** Average pace as "m:ss", per mile or per km, or null when there's no distance. */
+fun fmtPace(seconds: Long, meters: Double?, miles: Boolean): String? {
+    if (meters == null || meters < 10 || seconds <= 0) return null
+    val per = seconds / (if (miles) meters / 1609.344 else meters / 1000.0)
+    if (per > 99 * 60) return null
+    val s = Math.round(per)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+/** "just now", "5 min ago", "2 h ago". */
+fun fmtAgo(seconds: Long): String = when {
+    seconds < 60 -> "just now"
+    seconds < 3600 -> "${seconds / 60} min ago"
+    else -> "${seconds / 3600} h ago"
+}
 
 fun overlap(total: Long, sources: List<SourceSteps>): Long = maxOf(0, sources.sumOf { it.steps } - total)
 

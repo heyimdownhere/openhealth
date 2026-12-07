@@ -1,0 +1,434 @@
+// The day view: swipe sideways between days (or tap a bar in the week chart),
+// pull down to refresh. Steps are counted once across all sources by Health Connect.
+package app.openhealth.ui
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.openhealth.Access
+import app.openhealth.Actions
+import app.openhealth.AppState
+import app.openhealth.HISTORY_DAYS
+import app.openhealth.Settings
+import app.openhealth.data.DayData
+import app.openhealth.data.DaySteps
+import app.openhealth.data.DayView
+import app.openhealth.data.GOAL_RANGE
+import app.openhealth.data.GOAL_STEP
+import app.openhealth.data.ThemeChoice
+import app.openhealth.data.Workout
+import app.openhealth.data.average
+import app.openhealth.data.fmtAgo
+import app.openhealth.data.fmtDistance
+import app.openhealth.data.fmtInt
+import app.openhealth.data.fmtMinutes
+import app.openhealth.data.fmtPace
+import app.openhealth.data.streak
+import app.openhealth.data.weekEnding
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.time.format.TextStyle
+import java.util.Locale
+
+private const val SAMSUNG = "com.sec.android.app.shealth"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(state: AppState, actions: Actions) {
+    val pal = LocalPal.current
+    var showSettings by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    LaunchedEffect(state.celebrate) {
+        if (state.celebrate > 0) { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM); actions.goalReached() }
+    }
+    Column(Modifier.fillMaxSize().background(pal.bg).safeDrawingPadding()) {
+        if (state.access != Access.Ready) {
+            Header("Today", LocalDate.now().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)), null, null) { showSettings = true }
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { NotReady(state.access, actions) }
+        } else {
+            Days(state, actions) { showSettings = true }
+        }
+    }
+    if (showSettings) SettingsSheet(state.settings, actions::setSettings) { showSettings = false }
+}
+
+@Composable
+private fun NotReady(access: Access, actions: Actions) {
+    val pal = LocalPal.current
+    when (access) {
+        Access.Loading, Access.Ready -> Hint("Reading Health Connect…")
+        Access.Unavailable -> Hint("Health Connect isn't available on this phone. On Android 13, install Health Connect from the Play Store.")
+        Access.Needed -> {
+            Text("Connect to Health Connect", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Hint("OpenHealth reads your steps, distance, calories and workouts from Health Connect, where Samsung Health (phone and Galaxy Watch) and OpenPad save them. Read only, and nothing leaves this phone.")
+            PadButton("Allow access", actions::connect, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent, height = 56.dp)
+        }
+        is Access.Failed -> {
+            Hint("Couldn't read Health Connect: ${access.message}")
+            PadButton("Try again", actions::refresh, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun Header(title: String, subtitle: String, onPrev: (() -> Unit)?, onNext: (() -> Unit)?, onSettings: () -> Unit) {
+    val pal = LocalPal.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        if (onPrev != null) IconText("‹", "Previous day", onPrev)
+        Column(Modifier.weight(1f).padding(horizontal = if (onPrev != null) 4.dp else 8.dp)) {
+            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = pal.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (onNext != null) IconText("›", "Next day", onNext)
+        IconText("⚙", "Settings", onSettings)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
+    val pal = LocalPal.current
+    val today = remember(state.updatedAt) { LocalDate.now() }
+    val last = HISTORY_DAYS - 1
+    val pager = rememberPagerState(initialPage = last) { HISTORY_DAYS }
+    val scope = rememberCoroutineScope()
+    fun dateOf(page: Int): LocalDate = today.minusDays((last - page).toLong())
+    fun go(date: LocalDate) {
+        val page = (last - Duration.between(date.atStartOfDay(), today.atStartOfDay()).toDays()).toInt().coerceIn(0, last)
+        scope.launch { pager.animateScrollToPage(page) }
+    }
+    val selected = dateOf(pager.currentPage)
+    val now by produceState(Instant.now()) { while (true) { value = Instant.now(); delay(30_000) } }
+    val title = when (selected) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> selected.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+    }
+    val subtitle = buildString {
+        append(selected.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)))
+        if (selected == today) state.updatedAt?.let { append(" · Updated ${fmtAgo(Duration.between(it, now).seconds)}") }
+    }
+    Header(title, subtitle,
+        onPrev = if (pager.currentPage > 0) ({ go(selected.minusDays(1)) }) else null,
+        onNext = if (selected != today) ({ go(selected.plusDays(1)) }) else null,
+        onSettings = onSettings)
+    Box(Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = actions::refresh, modifier = Modifier.fillMaxSize()) {
+            HorizontalPager(pager, Modifier.fillMaxSize(), key = { dateOf(it).toString() }) { page ->
+                val date = dateOf(page)
+                LaunchedEffect(date, state.updatedAt) { if (state.days[date] == null) actions.loadDay(date) }
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    val v = state.days[date]
+                    when {
+                        v != null -> DayContent(v, date == today, state, actions, ::go)
+                        state.failedDays[date] != null -> {
+                            Hint("Couldn't read this day: ${state.failedDays[date]}")
+                            PadButton("Try again", actions::refresh, Modifier.fillMaxWidth())
+                        }
+                        else -> Hint("Reading Health Connect…")
+                    }
+                }
+            }
+        }
+        if (selected != today) {
+            PadButton("Back to today ›", { go(today) }, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+                bg = pal.accent, fg = pal.onAccent, radius = 26.dp)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.DayContent(v: DayView, isToday: Boolean, state: AppState, actions: Actions, go: (LocalDate) -> Unit) {
+    val s = state.settings
+    val d = v.day
+    if (isToday && state.samsungInstalled && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
+    StepsCard(d, s.goal)
+    Sources(d)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", null, Modifier.weight(1f))
+        Tile("ACTIVE CAL", d.activeKcal?.let { fmtInt(Math.round(it)) } ?: "–", "kcal",
+            d.totalKcal?.let { "${fmtInt(Math.round(it))} total" }, Modifier.weight(1f))
+        Tile("WORKOUTS", fmtMinutes(d.workoutMinutes), null, null, Modifier.weight(1f))
+    }
+    val week = weekEnding(state.history, d.date)
+    Week(week, s.goal, d.date, go)
+    WeekSummary(state.history, week, s.goal)
+    Workouts(v.workouts, s, actions)
+    Spacer(Modifier.height(72.dp)) // room for "Back to today"
+}
+
+@Composable
+private fun Label(text: String) = Text(text, color = LocalPal.current.dim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+
+@Composable
+private fun Hint(text: String) = Text(text, color = LocalPal.current.dim, fontSize = 15.sp)
+
+@Composable
+private fun Bar(fraction: Float, modifier: Modifier = Modifier, height: Int = 10) {
+    val pal = LocalPal.current
+    Box(modifier.fillMaxWidth().height(height.dp).clip(RoundedCornerShape((height / 2).dp)).background(pal.line)) {
+        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape((height / 2).dp)).background(pal.accent))
+    }
+}
+
+/** Shown when Samsung Health hasn't written any steps today (so watch steps are missing). */
+@Composable
+private fun SamsungCard(actions: Actions) {
+    val pal = LocalPal.current
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel2).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Samsung Health hasn't shared steps today", fontWeight = FontWeight.SemiBold, color = pal.warn)
+        Text("Your watch steps reach OpenHealth through Samsung Health. Opening it usually makes it sync.", color = pal.dim, fontSize = 14.sp)
+        PadButton("Open Samsung Health", actions::openSamsung, Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun StepsCard(d: DayData, goal: Int) {
+    val pal = LocalPal.current
+    val pct = if (goal > 0) (d.steps * 100 / goal).toInt() else 0
+    val hit = d.steps >= goal
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "${fmtInt(d.steps)} of ${fmtInt(goal.toLong())} steps, $pct percent" }) {
+        Label("STEPS")
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(fmtInt(d.steps), style = Numbers, fontSize = 72.sp, lineHeight = 72.sp, letterSpacing = (-2).sp,
+                color = if (hit) pal.accent else pal.text)
+            Text("  / ${fmtInt(goal.toLong())} · $pct%", color = if (hit) pal.accent else pal.dim, fontSize = 17.sp,
+                modifier = Modifier.padding(bottom = 10.dp))
+        }
+        Bar(d.steps.toFloat() / goal, height = 12)
+    }
+}
+
+/** Where the day's steps came from, and how many were counted by two sources but kept once. */
+@Composable
+private fun Sources(d: DayData) {
+    val pal = LocalPal.current
+    if (d.sources.isEmpty()) return Hint("No steps in Health Connect for this day.")
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Label("SOURCES")
+        val max = d.sources.maxOf { it.steps }.coerceAtLeast(1)
+        d.sources.forEach { src ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.semantics(mergeDescendants = true) {}) {
+                Row {
+                    Text(src.name, modifier = Modifier.weight(1f).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(fmtInt(src.steps), style = Numbers, fontSize = 15.sp)
+                }
+                Bar(src.steps.toFloat() / max, height = 6)
+            }
+        }
+        if (d.overlap > 0) {
+            Text("${fmtInt(d.overlap)} steps were counted by more than one source and are only counted once.", color = pal.dim, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun Tile(label: String, value: String, unit: String?, sub: String?, modifier: Modifier) {
+    val pal = LocalPal.current
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(12.dp).semantics(mergeDescendants = true) {}) {
+        Label(label)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(value, style = Numbers, fontSize = 22.sp, maxLines = 1)
+            if (unit != null) Text(" $unit", color = pal.dim, fontSize = 13.sp, modifier = Modifier.padding(bottom = 2.dp))
+        }
+        if (sub != null) Text(sub, color = pal.dim, fontSize = 12.sp, maxLines = 1)
+    }
+}
+
+private fun short(n: Long): String = when {
+    n < 1000 -> "$n"
+    n < 10_000 -> "%.1fk".format(n / 1000.0).replace(".0k", "k")
+    else -> "${n / 1000}k"
+}
+
+/** Seven bars ending on the shown day, a dashed goal line, tap a bar to open that day. */
+@Composable
+private fun Week(days: List<DaySteps>, goal: Int, selected: LocalDate, onPick: (LocalDate) -> Unit) {
+    val pal = LocalPal.current
+    val top = maxOf(goal.toLong(), days.maxOfOrNull { it.steps } ?: 0L).coerceAtLeast(1)
+    val tap = rememberTap()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label("7 DAYS")
+        Box(Modifier.fillMaxWidth().height(120.dp)) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                days.forEach { d ->
+                    val sel = d.date == selected
+                    val hit = d.steps >= goal
+                    Box(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button) { tap(); onPick(d.date) }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())}: ${fmtInt(d.steps)} steps"
+                        }, contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().fillMaxHeight((d.steps.toFloat() / top).coerceIn(0.02f, 1f))
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(when { hit -> pal.accent; sel -> pal.dim; else -> pal.line }))
+                    }
+                }
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val y = size.height * (1f - goal.toFloat() / top)
+                drawLine(pal.text.copy(alpha = 0.5f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx())))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            days.forEach { d ->
+                val sel = d.date == selected
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(d.date.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()), fontSize = 13.sp,
+                        color = if (sel) pal.text else pal.dim, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                    Text(short(d.steps), fontSize = 11.sp, color = pal.dim)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeekSummary(history: List<DaySteps>, week: List<DaySteps>, goal: Int) {
+    val pal = LocalPal.current
+    val today = LocalDate.now()
+    val st = streak(history, goal, today)
+    val avg = average(week, today)
+    val parts = buildList {
+        if (st > 0) add("$st-day goal streak")
+        if (avg != null) add("${fmtInt(avg)} a day on average")
+    }
+    if (parts.isNotEmpty()) Text(parts.joinToString(" · "), color = pal.dim, fontSize = 14.sp)
+}
+
+@Composable
+private fun Workouts(list: List<Workout>, s: Settings, actions: Actions) {
+    val pal = LocalPal.current
+    val fmt = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
+    var open by remember { mutableStateOf<Workout?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("WORKOUTS")
+        if (list.isEmpty()) Hint("No workouts this day.")
+        list.forEach { w ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(pal.panel).clickable(role = Role.Button) { open = w }
+                .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(w.name, fontWeight = FontWeight.SemiBold)
+                    Text("${w.start.atZone(ZoneId.systemDefault()).format(fmt)} · ${w.source}", color = pal.dim, fontSize = 13.sp)
+                }
+                Text(fmtMinutes(w.minutes), style = Numbers, fontSize = 17.sp)
+                Text("  ›", color = pal.dim, fontSize = 20.sp)
+            }
+        }
+    }
+    open?.let { WorkoutSheet(it, s, actions) { open = null } }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkoutSheet(w: Workout, s: Settings, actions: Actions, onDismiss: () -> Unit) {
+    val pal = LocalPal.current
+    val stats by produceState<app.openhealth.data.WorkoutStats?>(null, w) { value = actions.workoutStats(w) }
+    val zone = ZoneId.systemDefault()
+    val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = pal.panel2, contentColor = pal.text) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(w.name, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("${w.start.atZone(zone).toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))} · " +
+                "${w.start.atZone(zone).format(time)} – ${w.end.atZone(zone).format(time)} · ${w.source}", color = pal.dim, fontSize = 14.sp)
+            val st = stats
+            val unit = if (s.miles) "mi" else "km"
+            val rows = buildList {
+                add("Duration" to fmtMinutes(w.minutes))
+                st?.meters?.let { add("Distance" to "${fmtDistance(it, s.miles)} $unit") }
+                st?.steps?.takeIf { it > 0 }?.let { add("Steps" to fmtInt(it)) }
+                fmtPace(w.seconds, st?.meters, s.miles)?.let { add("Average pace" to "$it /$unit") }
+                st?.activeKcal?.let { add("Active calories" to "${fmtInt(Math.round(it))} kcal") }
+                st?.totalKcal?.let { add("Total calories" to "${fmtInt(Math.round(it))} kcal") }
+            }
+            rows.forEach { (k, v) ->
+                Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                    Text(k, color = pal.dim, modifier = Modifier.weight(1f))
+                    Text(v, style = Numbers, fontSize = 17.sp)
+                }
+            }
+            if (st == null) Hint("Reading details…")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsSheet(s: Settings, onChange: (Int, Boolean, ThemeChoice) -> Unit, onDismiss: () -> Unit) {
+    val pal = LocalPal.current
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = pal.panel2, contentColor = pal.text) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Settings", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Label("DAILY STEP GOAL")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PadButton("−", { onChange(s.goal - GOAL_STEP, s.miles, s.theme) }, Modifier.width(64.dp),
+                    enabled = s.goal - GOAL_STEP >= GOAL_RANGE.first, fontSize = 24.sp, label = "Lower goal")
+                Text(fmtInt(s.goal.toLong()), style = Numbers, fontSize = 28.sp, modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                PadButton("+", { onChange(s.goal + GOAL_STEP, s.miles, s.theme) }, Modifier.width(64.dp),
+                    enabled = s.goal + GOAL_STEP <= GOAL_RANGE.last, fontSize = 24.sp, label = "Raise goal")
+            }
+            Label("DISTANCE")
+            Choices(listOf(true to "Miles", false to "Kilometres"), s.miles) { onChange(s.goal, it, s.theme) }
+            Label("THEME")
+            Choices(listOf(ThemeChoice.AUTO to "Auto", ThemeChoice.OLED to "OLED", ThemeChoice.NAVY to "Navy"), s.theme) { onChange(s.goal, s.miles, it) }
+            Text("OpenHealth only reads from Health Connect and has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
+                color = pal.dim, fontSize = 13.sp)
+        }
+    }
+}

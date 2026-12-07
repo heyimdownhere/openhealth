@@ -5,7 +5,9 @@ package app.openhealth.data
 
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -27,61 +29,96 @@ class HealthRepo(private val ctx: Context) {
         get() = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
 
     companion object {
-        val PERMISSIONS: Set<String> = setOf(
+        /** Needed for the app to work at all. */
+        val CORE: Set<String> = setOf(
             HealthPermission.getReadPermission(StepsRecord::class),
             HealthPermission.getReadPermission(DistanceRecord::class),
+            HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
             HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
             HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         )
     }
 
-    suspend fun hasAccess(): Boolean = client.permissionController.getGrantedPermissions().containsAll(PERMISSIONS)
+    private fun feature(f: Int) = runCatching {
+        client.features.getFeatureStatus(f) == HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+    }.getOrDefault(false)
 
-    suspend fun load(zone: ZoneId = ZoneId.systemDefault()): Snapshot {
-        val day = LocalDate.now(zone)
-        return Snapshot(today(day, zone), week(day), workouts(zone))
+    /**
+     * Everything to ask for: [CORE], plus, where this phone's Health Connect has them,
+     * reading older than 30 days (for paging back through days) and reading in the
+     * background (so the home-screen widget stays current).
+     */
+    fun permissions(): Set<String> = buildSet {
+        addAll(CORE)
+        if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
+        if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
     }
 
-    private suspend fun today(day: LocalDate, zone: ZoneId): Today {
-        val range = TimeRangeFilter.between(day.atStartOfDay(zone).toInstant(), Instant.now())
+    suspend fun hasAccess(): Boolean = client.permissionController.getGrantedPermissions().containsAll(CORE)
+
+    private fun range(date: LocalDate, zone: ZoneId): TimeRangeFilter {
+        val start = date.atStartOfDay(zone).toInstant()
+        val end = minOf(date.plusDays(1).atStartOfDay(zone).toInstant(), Instant.now())
+        return TimeRangeFilter.between(start, maxOf(start, end))
+    }
+
+    suspend fun day(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): DayView {
+        val range = range(date, zone)
         val r = client.aggregate(AggregateRequest(
-            setOf(StepsRecord.COUNT_TOTAL, DistanceRecord.DISTANCE_TOTAL, TotalCaloriesBurnedRecord.ENERGY_TOTAL,
-                ExerciseSessionRecord.EXERCISE_DURATION_TOTAL),
+            setOf(StepsRecord.COUNT_TOTAL, DistanceRecord.DISTANCE_TOTAL, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                TotalCaloriesBurnedRecord.ENERGY_TOTAL, ExerciseSessionRecord.EXERCISE_DURATION_TOTAL),
             range,
         ))
-        // Which apps wrote steps today, and how many each counted on its own.
-        val stepsOnly = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range))
-        val sources = stepsOnly.dataOrigins.map { o ->
+        // Which apps wrote steps that day, and how many each counted on its own.
+        val sources = r.dataOrigins.map { o ->
             val n = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range, setOf(DataOrigin(o.packageName))))
             SourceSteps(o.packageName, n[StepsRecord.COUNT_TOTAL] ?: 0)
         }.filter { it.steps > 0 }.sortedByDescending { it.steps }
-        return Today(
+        val day = DayData(
+            date = date,
             steps = r[StepsRecord.COUNT_TOTAL] ?: 0,
             meters = r[DistanceRecord.DISTANCE_TOTAL]?.inMeters,
-            kcal = r[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories,
-            activeMinutes = r[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.toMinutes(),
+            activeKcal = r[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories,
+            totalKcal = r[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories,
+            workoutMinutes = r[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.toMinutes(),
             sources = sources,
         )
+        val workouts = client.readRecords(ReadRecordsRequest(ExerciseSessionRecord::class, range, ascendingOrder = false, pageSize = 50))
+            .records.map { Workout(it.startTime, it.endTime, it.exerciseType, it.title, it.metadata.dataOrigin.packageName) }
+        return DayView(day, workouts)
     }
 
-    /** The last 7 days (today last), de-duplicated steps per day. */
-    private suspend fun week(day: LocalDate): List<DaySteps> {
-        val first = day.minusDays(6)
+    /** De-duplicated steps per day for the last [days] days, today last. One query. */
+    suspend fun history(days: Int, zone: ZoneId = ZoneId.systemDefault()): List<DaySteps> {
+        val today = LocalDate.now(zone)
+        val first = today.minusDays(days - 1L)
         val groups = client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(
             setOf(StepsRecord.COUNT_TOTAL),
-            TimeRangeFilter.between(first.atStartOfDay(), day.plusDays(1).atStartOfDay()),
+            TimeRangeFilter.between(first.atStartOfDay(), today.plusDays(1).atStartOfDay()),
             Period.ofDays(1),
         ))
         val byDay = groups.associate { it.startTime.toLocalDate() to (it.result[StepsRecord.COUNT_TOTAL] ?: 0L) }
-        return (0..6L).map { first.plusDays(it) }.map { DaySteps(it, byDay[it] ?: 0) }
+        return (0 until days.toLong()).map { first.plusDays(it) }.map { DaySteps(it, byDay[it] ?: 0) }
     }
 
-    /** Workouts from the last 14 days, newest first. */
-    private suspend fun workouts(zone: ZoneId): List<Workout> {
-        val from = LocalDate.now(zone).minusDays(13).atStartOfDay(zone).toInstant()
-        val r = client.readRecords(ReadRecordsRequest(
-            ExerciseSessionRecord::class, TimeRangeFilter.between(from, Instant.now()), ascendingOrder = false, pageSize = 50,
+    /** What the recording app measured during one workout. */
+    suspend fun workoutStats(w: Workout): WorkoutStats {
+        val r = client.aggregate(AggregateRequest(
+            setOf(StepsRecord.COUNT_TOTAL, DistanceRecord.DISTANCE_TOTAL, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                TotalCaloriesBurnedRecord.ENERGY_TOTAL),
+            TimeRangeFilter.between(w.start, w.end), setOf(DataOrigin(w.pkg)),
         ))
-        return r.records.map { Workout(it.startTime, it.endTime, it.exerciseType, it.title, it.metadata.dataOrigin.packageName) }
+        return WorkoutStats(
+            steps = r[StepsRecord.COUNT_TOTAL],
+            meters = r[DistanceRecord.DISTANCE_TOTAL]?.inMeters,
+            activeKcal = r[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories,
+            totalKcal = r[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories,
+        )
+    }
+
+    /** Today's de-duplicated steps (used by the widget, possibly in the background). */
+    suspend fun stepsToday(zone: ZoneId = ZoneId.systemDefault()): Long {
+        val r = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range(LocalDate.now(zone), zone)))
+        return r[StepsRecord.COUNT_TOTAL] ?: 0
     }
 }

@@ -1,17 +1,20 @@
 package app.openhealth.data
 
 import android.content.Context
+import java.time.LocalDate
 
 enum class ThemeChoice { AUTO, OLED, NAVY }
 
 const val DEFAULT_GOAL = 8000
+const val GOAL_STEP = 500
+val GOAL_RANGE = 1000..50000
 
 class Prefs(context: Context) {
     private val p = context.getSharedPreferences("openhealth", Context.MODE_PRIVATE)
 
     var goal: Int
-        get() = p.getInt("goal", DEFAULT_GOAL).takeIf { it in 1000..50000 } ?: DEFAULT_GOAL
-        set(v) = p.edit().putInt("goal", v).apply()
+        get() = p.getInt("goal", DEFAULT_GOAL).takeIf { it in GOAL_RANGE } ?: DEFAULT_GOAL
+        set(v) = p.edit().putInt("goal", v.coerceIn(GOAL_RANGE)).apply()
 
     var miles: Boolean
         get() = p.getBoolean("miles", true)
@@ -20,4 +23,17 @@ class Prefs(context: Context) {
     var theme: ThemeChoice
         get() = runCatching { ThemeChoice.valueOf(p.getString("theme", "AUTO")!!) }.getOrDefault(ThemeChoice.AUTO)
         set(v) = p.edit().putString("theme", v.name).apply()
+
+    /** The day the "goal reached" buzz last played, so it plays once a day. */
+    var celebrated: String?
+        get() = p.getString("celebrated", null)
+        set(v) = p.edit().putString("celebrated", v).apply()
+
+    /** Last step count the app saw today, for the widget when it can't read in the background. */
+    fun cacheSteps(steps: Long, now: Long = System.currentTimeMillis()) =
+        p.edit().putLong("cache.steps", steps).putLong("cache.at", now).putString("cache.day", LocalDate.now().toString()).apply()
+
+    /** (steps, time) if the cache is from today, else null. */
+    fun cachedSteps(): Pair<Long, Long>? =
+        if (p.getString("cache.day", null) == LocalDate.now().toString()) p.getLong("cache.steps", 0) to p.getLong("cache.at", 0) else null
 }

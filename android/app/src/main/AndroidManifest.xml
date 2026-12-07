@@ -6,12 +6,18 @@
     <!-- Read-only Health Connect access (phase 1). Everything stays on the phone. -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
     <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <!-- Optional: days older than 30 days back, and keeping the widget current. -->
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 
     <!-- Android 13: find the Health Connect app. -->
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- To offer "Open Samsung Health" when it hasn't shared steps yet. -->
+        <package android:name="com.sec.android.app.shealth" />
     </queries>
 
     <application
@@ -53,5 +59,11 @@
                 <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity-alias>
+        <receiver android:name=".StepsWidget" android:exported="false" android:label="Steps">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_steps_info" />
+        </receiver>
     </application>
 </manifest>

@@ -5,6 +5,7 @@ import androidx.health.connect.client.records.ExerciseSessionRecord
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
 
 class ModelTest {
     @Test fun `overlap is what the sources counted beyond the de-duplicated total`() {
@@ -33,5 +34,32 @@ class ModelTest {
         assertEquals("1.00", fmtDistance(1609.344, true))
         assertEquals("2.50", fmtDistance(2500.0, false))
         assertEquals("45m", fmtMinutes(45)); assertEquals("1h 5m", fmtMinutes(65)); assertEquals("–", fmtMinutes(null))
+    }
+
+    private val today = LocalDate.of(2026, 12, 7)
+    private fun hist(vararg steps: Long) = steps.mapIndexed { i, n -> DaySteps(today.minusDays((steps.size - 1 - i).toLong()), n) }
+
+    @Test fun `streak counts back from today, or from yesterday until today is reached`() {
+        assertEquals(3, streak(hist(1000, 9000, 9000, 9000), 8000, today))
+        assertEquals(2, streak(hist(9000, 9000, 500), 8000, today))
+        assertEquals(0, streak(hist(9000, 100, 500), 8000, today))
+        assertEquals(0, streak(emptyList(), 8000, today))
+    }
+
+    @Test fun `average leaves out today`() {
+        assertEquals(5000L, average(hist(4000, 6000, 99999), today))
+        assertNull(average(hist(5), today))
+    }
+
+    @Test fun `week ending on a day`() {
+        val h = hist(*LongArray(10) { it.toLong() })
+        val w = weekEnding(h, today.minusDays(1))
+        assertEquals(7, w.size); assertEquals(today.minusDays(1), w.last().date); assertEquals(8L, w.last().steps)
+    }
+
+    @Test fun pace() {
+        assertEquals("15:00", fmtPace(900, 1609.344, true))
+        assertNull(fmtPace(900, null, true))
+        assertEquals("just now", fmtAgo(10)); assertEquals("5 min ago", fmtAgo(300))
     }
 }
