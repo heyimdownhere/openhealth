@@ -493,7 +493,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
                 }, Modifier.weight(1f))
                 PadButton("Clear", actions::clearLog, Modifier.weight(1f))
             }
-            Text("OpenHealth only reads from Health Connect and has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
+            Text("OpenHealth reads from Health Connect and only saves the height and weight you enter. It has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
                 color = pal.dim, fontSize = 13.sp)
         }
     }

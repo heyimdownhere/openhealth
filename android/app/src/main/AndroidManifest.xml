@@ -3,7 +3,7 @@
 
     <!-- Privacy: no INTERNET permission. The app cannot reach the network. -->
 
-    <!-- Read-only Health Connect access (phase 1). Everything stays on the phone. -->
+    <!-- Health Connect: reads activity and body data; writes only height and weight typed in by hand. Everything stays on the phone. -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_DISTANCE" />
     <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
