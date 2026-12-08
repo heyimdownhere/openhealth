@@ -32,7 +32,7 @@ class PrivacyActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("OpenHealth and Health Connect", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text("OpenHealth has no internet access. Nothing it reads leaves this phone.")
-                    Text("It reads steps, distance, calories, workouts, heart rate, sleep, blood oxygen, weight and body fat that Samsung Health (phone and watch), OpenPad and your other apps saved in Health Connect, and shows them in one place. It writes nothing.")
+                    Text("It reads steps, distance, calories, workouts, heart rate, sleep, blood oxygen, weight and body fat that Samsung Health (phone and watch), OpenPad and your other apps saved in Health Connect, and shows them in one place. The only things it saves to Health Connect are the height and weight you type in, so your other apps can use them.")
                     Text("Remove access any time in Health Connect.", color = pal.dim)
                     PadButton("Close", { finish() }, bg = pal.accent, fg = pal.onAccent)
                 }

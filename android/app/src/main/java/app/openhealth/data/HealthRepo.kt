@@ -1,6 +1,6 @@
-// Reads from Health Connect only (phase 1): steps, distance, calories and
-// workouts written by Samsung Health (phone + Galaxy Watch), OpenPad and others.
-// OpenHealth writes nothing, so it can't add a second copy of anything.
+// Reads steps, distance, calories, workouts, watch and body data from Health Connect
+// (written by Samsung Health, OpenPad and others). The only things OpenHealth writes
+// are the height and weight you type in, so it never adds a second copy of activity.
 package app.openhealth.data
 
 import android.content.Context
@@ -17,6 +17,10 @@ import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.HeightRecord
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Length
+import androidx.health.connect.client.units.Mass
 import kotlin.reflect.KClass
 import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import java.time.Duration
@@ -62,6 +66,13 @@ class HealthRepo(private val ctx: Context) {
             HealthPermission.getReadPermission(BodyFatRecord::class),
         )
 
+        /** Height and weight you enter: read height, and save both so every app (OpenPad, Samsung Health) can use them. */
+        val PROFILE: Set<String> = setOf(
+            HealthPermission.getReadPermission(HeightRecord::class),
+            HealthPermission.getWritePermission(HeightRecord::class),
+            HealthPermission.getWritePermission(WeightRecord::class),
+        )
+
         /** Every type the data check lists, in the order shown. */
         val TYPES: List<Pair<String, KClass<out Record>>> = listOf(
             "Steps" to StepsRecord::class,
@@ -75,6 +86,7 @@ class HealthRepo(private val ctx: Context) {
             "Blood oxygen" to OxygenSaturationRecord::class,
             "Weight" to WeightRecord::class,
             "Body fat" to BodyFatRecord::class,
+            "Height" to HeightRecord::class,
         )
     }
 
@@ -91,6 +103,7 @@ class HealthRepo(private val ctx: Context) {
         addAll(CORE)
         addAll(WATCH)
         addAll(BODY)
+        addAll(PROFILE)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
     }
@@ -256,6 +269,29 @@ class HealthRepo(private val ctx: Context) {
         is OxygenSaturationRecord -> r.time
         is WeightRecord -> r.time
         is BodyFatRecord -> r.time
+        is HeightRecord -> r.time
         else -> Instant.EPOCH
+    }
+
+    /** The newest height any app saved (height rarely changes, so look back ten years). */
+    suspend fun height(granted: Set<String>): Height? {
+        if (HealthPermission.getReadPermission(HeightRecord::class) !in granted) return null
+        val now = Instant.now()
+        return client.readRecords(ReadRecordsRequest(HeightRecord::class,
+            TimeRangeFilter.between(now.minus(Duration.ofDays(3653)), now), ascendingOrder = false, pageSize = 1))
+            .records.firstOrNull()?.let { Height(it.height.inMeters, it.metadata.dataOrigin.packageName) }
+    }
+
+    /** Save what the user typed in, marked as entered by hand. */
+    suspend fun saveHeight(meters: Double) {
+        val now = Instant.now()
+        client.insertRecords(listOf(HeightRecord(time = now, zoneOffset = ZoneId.systemDefault().rules.getOffset(now),
+            height = Length.meters(meters), metadata = Metadata.manualEntry())))
+    }
+
+    suspend fun saveWeight(kg: Double) {
+        val now = Instant.now()
+        client.insertRecords(listOf(WeightRecord(time = now, zoneOffset = ZoneId.systemDefault().rules.getOffset(now),
+            weight = Mass.kilograms(kg), metadata = Metadata.manualEntry())))
     }
 }

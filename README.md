@@ -13,7 +13,7 @@ Build and install: `android/install.sh debug` (separate "OpenHealth Debug" app),
 1. **Nothing leaves the phone.** No internet permission, no accounts, no
    analytics, no cloud backup, no AI services. Export is a file you choose to save.
 2. **Health Connect is the hub.** Android's on-device health store (built in
-   since Android 14). OpenHealth reads and writes there, so OpenPad, the watch
+   since Android 14). OpenHealth reads there (and writes only the height and weight you type in), so OpenPad, the watch
    and other apps all meet in one local place.
 3. **Easy, small, quick.** One clear daily screen. No frameworks beyond what
    Android needs (Kotlin + Compose, like OpenPad).

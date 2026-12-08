@@ -17,6 +17,10 @@
     <!-- Optional: weight and body fat (Samsung Health shares the watch's body composition readings). -->
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
+    <!-- Height and weight you enter yourself, saved so OpenPad and other apps can use them. -->
+    <uses-permission android:name="android.permission.health.READ_HEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_HEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
     <!-- Optional: days older than 30 days back, and keeping the widget current. -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />

@@ -107,4 +107,18 @@ class ModelTest {
         assertEquals("no change", fmtWeightChange(0.01, false))
         assertEquals("yesterday", fmtAgoLong(90000)); assertEquals("4 days ago", fmtAgoLong(4 * 86400 + 5)); assertEquals("3 h ago", fmtAgoLong(3 * 3600))
     }
+
+    @Test fun `height entry and display`() {
+        val m = parseHeightImperial("5", "10")!!
+        assertEquals(1.778, m, 1e-3); assertEquals("5 ft 10 in", fmtHeight(m, true)); assertEquals("178 cm", fmtHeight(m, false))
+        assertEquals(1.78, parseHeightCm("178")!!, 1e-9)
+        assertNull(parseHeightImperial("5", "12")); assertNull(parseHeightImperial("", "")); assertNull(parseHeightCm("17.8"))
+        assertEquals(1.5367, parseHeightImperial("5", "0,5")!!, 1e-3)
+    }
+
+    @Test fun `weight entry and BMI`() {
+        assertEquals(81.647, parseWeight("180", true)!!, 1e-3); assertEquals(80.5, parseWeight("80,5", false)!!, 1e-9)
+        assertNull(parseWeight("5", false)); assertNull(parseWeight("abc", true))
+        assertEquals(25.8, bmi(81.647, 1.778), 0.05); assertEquals("above the healthy range", bmiRange(25.8)); assertEquals("healthy range", bmiRange(22.0))
+    }
 }

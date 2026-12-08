@@ -61,6 +61,8 @@ class AppState {
     var watchMissing by mutableStateOf(false)
     /** Latest weight and body fat, when shared. */
     var body by mutableStateOf<app.openhealth.data.Body?>(null)
+    /** Latest height from Health Connect (any app, or typed in here). */
+    var height by mutableStateOf<app.openhealth.data.Height?>(null)
 }
 
 const val HISTORY_DAYS = 366
@@ -77,6 +79,39 @@ class MainActivity : ComponentActivity() {
         log.add("hc.access", "granted" to got.size)
         state.days.clear()
         reload()
+    }
+
+    /** Height and weight waiting for write permission, saved once it's given. */
+    private var pendingProfile: Pair<Double?, Double?>? = null
+
+    private val askWrite = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { got ->
+        val p = pendingProfile; pendingProfile = null
+        log.add("hc.writeaccess", "granted" to got.size)
+        if (p != null) lifecycleScope.launch { saveProfile(p.first, p.second, askIfNeeded = false) }
+    }
+
+    private suspend fun saveProfile(heightM: Double?, kg: Double?, askIfNeeded: Boolean = true) {
+        val granted = runCatching { repo.granted() }.getOrDefault(emptySet())
+        val need = buildSet {
+            if (heightM != null) add(androidx.health.connect.client.permission.HealthPermission.getWritePermission(androidx.health.connect.client.records.HeightRecord::class))
+            if (kg != null) add(androidx.health.connect.client.permission.HealthPermission.getWritePermission(androidx.health.connect.client.records.WeightRecord::class))
+        }
+        if (!granted.containsAll(need)) {
+            if (askIfNeeded) { pendingProfile = heightM to kg; askWrite.launch(HealthRepo.PROFILE + HealthRepo.BODY) }
+            else toast("Health Connect didn't allow saving")
+            return
+        }
+        runCatching {
+            heightM?.let { repo.saveHeight(it) }
+            kg?.let { repo.saveWeight(it) }
+        }.onSuccess {
+            log.add("hc.save", "height" to (heightM != null), "weight" to (kg != null))
+            toast("Saved to Health Connect")
+            reload()
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            log.add("hc.saveerror", "kind" to it.javaClass.simpleName); toast("Couldn't save")
+        }
     }
 
     private val saveCsv = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -108,6 +143,9 @@ class MainActivity : ComponentActivity() {
                     override suspend fun workoutStats(w: Workout): WorkoutStats? = runCatching { repo.workoutStats(w) }.getOrNull()
                     override fun openSamsung() {
                         packageManager.getLaunchIntentForPackage(SAMSUNG)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    }
+                    override fun saveProfile(heightM: Double?, kg: Double?) {
+                        lifecycleScope.launch { this@MainActivity.saveProfile(heightM, kg) }
                     }
                     override fun openHealthConnect() {
                         log.add("hc.openpriority")
@@ -151,7 +189,10 @@ class MainActivity : ComponentActivity() {
                     state.body = runCatching { repo.body(granted) }
                         .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.bodyerror", "kind" to it.javaClass.simpleName) }
                         .getOrNull()
-                    log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null))
+                    state.height = runCatching { repo.height(granted) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.heighterror", "kind" to it.javaClass.simpleName) }
+                        .getOrNull()
+                    log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null))
                     val t0 = System.currentTimeMillis()
                     state.history = repo.history(HISTORY_DAYS)
                     log.add("hc.history", "ms" to System.currentTimeMillis() - t0)
@@ -209,6 +250,8 @@ interface Actions {
     /** What Health Connect holds per data type (null if it couldn't be read). */
     suspend fun inventory(): List<app.openhealth.data.TypeStatus>?
     fun openSamsung()
+    /** Save height (metres) and/or weight (kg) to Health Connect; null = unchanged. */
+    fun saveProfile(heightM: Double?, kg: Double?)
     /** Health Connect's data screen, where the steps priority list lives. */
     fun openHealthConnect()
     fun goalReached()

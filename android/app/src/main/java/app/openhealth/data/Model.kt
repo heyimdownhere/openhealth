@@ -225,3 +225,44 @@ fun fmtAgoLong(seconds: Long): String = when {
 data class TypeStatus(val name: String, val allowed: Boolean, val newest: Instant?, val pkg: String?) {
     val source: String? get() = pkg?.let { sourceName(it) }
 }
+
+/** Latest height (metres) and the app that saved it. */
+data class Height(val meters: Double, val pkg: String) {
+    val source: String get() = sourceName(pkg)
+}
+
+const val M_PER_IN = 0.0254
+val HEIGHT_CM = 100.0..250.0
+val WEIGHT_KG = 25.0..350.0
+
+/** "5 ft 10 in" or "178 cm". */
+fun fmtHeight(m: Double, imperial: Boolean): String {
+    if (!imperial) return "${Math.round(m * 100)} cm"
+    val inches = Math.round(m / M_PER_IN).toInt()
+    return "${inches / 12} ft ${inches % 12} in"
+}
+
+/** Feet + inches → metres, or null when blank, unreadable or outside [HEIGHT_CM]. */
+fun parseHeightImperial(ft: String, inch: String): Double? {
+    val f = ft.trim().ifEmpty { "0" }.toIntOrNull() ?: return null
+    val i = inch.trim().replace(',', '.').ifEmpty { "0" }.toDoubleOrNull() ?: return null
+    if (f == 0 && i == 0.0 || i < 0 || i >= 12 || f < 0) return null
+    return ((f * 12 + i) * M_PER_IN).takeIf { it * 100 in HEIGHT_CM }
+}
+
+fun parseHeightCm(cm: String): Double? =
+    cm.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it in HEIGHT_CM }?.let { it / 100 }
+
+/** Pounds or kilograms → kilograms, or null when unreadable or outside [WEIGHT_KG]. */
+fun parseWeight(s: String, pounds: Boolean): Double? =
+    s.trim().replace(',', '.').toDoubleOrNull()?.let { if (pounds) it * KG_PER_LB else it }?.takeIf { it in WEIGHT_KG }
+
+fun bmi(kg: Double, m: Double): Double = kg / (m * m)
+
+/** WHO adult BMI ranges. */
+fun bmiRange(b: Double): String = when {
+    b < 18.5 -> "below the healthy range"
+    b < 25 -> "healthy range"
+    b < 30 -> "above the healthy range"
+    else -> "well above the healthy range"
+}

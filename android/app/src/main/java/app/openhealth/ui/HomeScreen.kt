@@ -100,7 +100,7 @@ fun HomeScreen(state: AppState, actions: Actions) {
             Days(state, actions) { showSettings = true }
         }
     }
-    if (showSettings) SettingsSheet(state.settings, actions) { showSettings = false }
+    if (showSettings) SettingsSheet(state, actions) { showSettings = false }
 }
 
 @Composable
@@ -200,7 +200,8 @@ private fun ColumnScope.DayContent(
     if (isToday && state.samsungInstalled && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
     StepsCard(d, s.goal)
     Sources(d, actions)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Same height for all three tiles, whichever has the extra line.
+    Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", null, Modifier.weight(1f))
         Tile("ACTIVE CAL", d.activeKcal?.let { fmtInt(Math.round(it)) } ?: "–", "kcal",
             d.totalKcal?.let { "${fmtInt(Math.round(it))} total" }, Modifier.weight(1f))
@@ -209,7 +210,13 @@ private fun ColumnScope.DayContent(
     v.vitals.sleep?.let { SleepCard(it) }
     v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
     if (v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
-    if (isToday) state.body?.let { WeightCard(it, s.miles) }
+    if (isToday) {
+        var editProfile by remember { mutableStateOf(false) }
+        val b = state.body
+        if (b != null) WeightCard(b, state.height, s.miles) { editProfile = true }
+        else ProfilePrompt { editProfile = true }
+        if (editProfile) ProfileSheet(state, actions) { editProfile = false }
+    }
     if (state.watchMissing) WatchCard(actions)
     if (isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
         Text("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.",
@@ -305,7 +312,7 @@ private fun Sources(d: DayData, actions: Actions) {
 @Composable
 private fun Tile(label: String, value: String, unit: String?, sub: String?, modifier: Modifier) {
     val pal = LocalPal.current
-    Column(modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(12.dp).semantics(mergeDescendants = true) {}) {
+    Column(modifier.fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(12.dp).semantics(mergeDescendants = true) {}) {
         Label(label)
         Row(verticalAlignment = Alignment.Bottom) {
             Text(value, style = Numbers, fontSize = 22.sp, maxLines = 1)
@@ -435,8 +442,11 @@ private fun WorkoutSheet(w: Workout, s: Settings, actions: Actions, onDismiss: (
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsSheet(s: Settings, actions: Actions, onDismiss: () -> Unit) {
+private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Unit) {
+    val s = state.settings
     val pal = LocalPal.current
+    var editProfile by remember { mutableStateOf(false) }
+    if (editProfile) ProfileSheet(state, actions) { editProfile = false }
     val onChange = actions::setSettings
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -454,6 +464,18 @@ private fun SettingsSheet(s: Settings, actions: Actions, onDismiss: () -> Unit) 
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 PadButton("+", { onChange(s.goal + GOAL_STEP, s.miles, s.theme) }, Modifier.width(64.dp),
                     enabled = s.goal + GOAL_STEP <= GOAL_RANGE.last, fontSize = 24.sp, label = "Raise goal")
+            }
+            Label("YOU")
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(pal.panel).clickable(role = Role.Button) { editProfile = true }
+                .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Height and weight", fontWeight = FontWeight.SemiBold)
+                    Text(listOf(
+                        state.height?.let { app.openhealth.data.fmtHeight(it.meters, s.miles) } ?: "Height not set",
+                        state.body?.let { "${app.openhealth.data.fmtWeight(it.latest.kg, s.miles)} ${if (s.miles) "lb" else "kg"}" } ?: "weight not set",
+                    ).joinToString(" · "), color = pal.dim, fontSize = 14.sp)
+                }
+                Text("Edit ›", color = pal.dim)
             }
             Label("UNITS")
             Choices(listOf(true to "mi · lb", false to "km · kg"), s.miles) { onChange(s.goal, it, s.theme) }
@@ -628,7 +650,7 @@ private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onPick: (
 
 /** Latest weight with its 30-day change, body fat, and the last 90 days as a line. */
 @Composable
-private fun WeightCard(b: app.openhealth.data.Body, pounds: Boolean) {
+private fun WeightCard(b: app.openhealth.data.Body, height: app.openhealth.data.Height?, pounds: Boolean, onEdit: () -> Unit) {
     val pal = LocalPal.current
     val now = Instant.now()
     val unit = if (pounds) "lb" else "kg"
@@ -641,6 +663,10 @@ private fun WeightCard(b: app.openhealth.data.Body, pounds: Boolean) {
             Stat("${app.openhealth.data.fmtWeight(b.latest.kg, pounds)} $unit", "$when_ · ${b.source}")
             change?.let { Stat(app.openhealth.data.fmtWeightChange(it, pounds), "in 30 days") }
             b.fatPercent?.let { Stat("%.1f%%".format(it), "body fat") }
+        }
+        if (height != null) {
+            val v = app.openhealth.data.bmi(b.latest.kg, height.meters)
+            Text("BMI %.1f · %s".format(v, app.openhealth.data.bmiRange(v)), color = pal.dim, fontSize = 13.sp)
         }
         val recent = b.series.filter { it.at.isAfter(now.minus(Duration.ofDays(90))) }.sortedBy { it.at }
         if (recent.size >= 2) {
@@ -657,6 +683,7 @@ private fun WeightCard(b: app.openhealth.data.Body, pounds: Boolean) {
             }
             Text("Last 90 days", fontSize = 11.sp, color = pal.dim)
         }
+        PadButton(if (height == null) "Log weight · add height for BMI" else "Log weight", onEdit, Modifier.fillMaxWidth(), height = 44.dp)
     }
 }
 
@@ -703,4 +730,77 @@ private fun DataCheckSheet(actions: Actions, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** Today, when no weight is in Health Connect yet. */
+@Composable
+private fun ProfilePrompt(onEdit: () -> Unit) {
+    val pal = LocalPal.current
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Add your height and weight", fontWeight = FontWeight.SemiBold)
+        Text("Apps use them to work out calories and distance, and you'll see your weight trend and BMI here. Saved in Health Connect on this phone.",
+            color = pal.dim, fontSize = 14.sp)
+        PadButton("Add", onEdit, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent)
+    }
+}
+
+/** Type in height and weight; saved to Health Connect (as entered by hand) for every app to use. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProfileSheet(state: AppState, actions: Actions, onDismiss: () -> Unit) {
+    val pal = LocalPal.current
+    val imperial = state.settings.miles
+    val h = state.height?.meters
+    val inchesNow = h?.let { Math.round(it / app.openhealth.data.M_PER_IN).toInt() }
+    var ft by remember { mutableStateOf(inchesNow?.let { "${it / 12}" } ?: "") }
+    var inch by remember { mutableStateOf(inchesNow?.let { "${it % 12}" } ?: "") }
+    var cm by remember { mutableStateOf(h?.let { "${Math.round(it * 100)}" } ?: "") }
+    val wNow = state.body?.latest?.kg?.let { app.openhealth.data.fmtWeight(it, imperial) } ?: ""
+    var w by remember { mutableStateOf(wNow) }
+    val newH = if (imperial) app.openhealth.data.parseHeightImperial(ft, inch) else app.openhealth.data.parseHeightCm(cm)
+    val newW = app.openhealth.data.parseWeight(w, imperial)
+    // Don't complain while the height is half typed (inches first, or feet not filled in yet).
+    val heightTyped = if (imperial) ft.isNotBlank() else cm.length >= 3
+    val hChanged = newH != null && (h == null || Math.abs(newH - h) > 0.004)
+    val wChanged = newW != null && w.trim() != wNow
+    val badH = heightTyped && newH == null
+    val badW = w.isNotBlank() && newW == null
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = pal.panel2, contentColor = pal.text) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Height and weight", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Label("HEIGHT")
+            if (imperial) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumberField(ft, { ft = it.filter(Char::isDigit).take(1) }, "ft", Modifier.weight(1f), decimal = false)
+                NumberField(inch, { inch = it.take(4) }, "in", Modifier.weight(1f))
+            } else NumberField(cm, { cm = it.take(5) }, "cm", Modifier.fillMaxWidth())
+            state.height?.let { Text("Now ${app.openhealth.data.fmtHeight(it.meters, imperial)}, from ${it.source}", color = pal.dim, fontSize = 13.sp) }
+            if (badH) Text(if (imperial) "Enter feet and inches, like 5 and 10." else "Enter centimetres, like 178.", color = pal.warn, fontSize = 13.sp)
+            Label("WEIGHT")
+            NumberField(w, { w = it.take(6) }, if (imperial) "lb" else "kg", Modifier.fillMaxWidth())
+            state.body?.let { Text("Last ${app.openhealth.data.fmtAgoLong(Duration.between(it.latest.at, Instant.now()).seconds)}, from ${it.source}. Saving adds today's reading.", color = pal.dim, fontSize = 13.sp) }
+            if (badW) Text("That doesn't look like a weight.", color = pal.warn, fontSize = 13.sp)
+            PadButton("Save", {
+                actions.saveProfile(if (hChanged) newH else null, if (wChanged) newW else null); onDismiss()
+            }, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent, enabled = (hChanged || wChanged) && !badH && !badW, height = 56.dp)
+            Text("Saved in Health Connect on this phone, marked as entered by hand, so OpenPad, Samsung Health and your other apps can use them for calories and distance. Nothing leaves the phone.",
+                color = pal.dim, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun NumberField(value: String, onChange: (String) -> Unit, unit: String, modifier: Modifier, decimal: Boolean = true) {
+    val pal = LocalPal.current
+    androidx.compose.material3.OutlinedTextField(
+        value = value, onValueChange = onChange, modifier = modifier, singleLine = true,
+        textStyle = Numbers.copy(fontSize = 22.sp, color = pal.text),
+        suffix = { Text(unit, color = pal.dim) },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = if (decimal) androidx.compose.ui.text.input.KeyboardType.Decimal else androidx.compose.ui.text.input.KeyboardType.Number),
+        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = pal.accent, unfocusedBorderColor = pal.line, cursorColor = pal.accent,
+            focusedTextColor = pal.text, unfocusedTextColor = pal.text),
+        shape = RoundedCornerShape(14.dp),
+    )
 }
