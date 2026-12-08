@@ -59,6 +59,8 @@ class AppState {
     var samsungInstalled by mutableStateOf(false)
     /** Watch data (heart rate, sleep, blood oxygen) isn't allowed yet: offer it. */
     var watchMissing by mutableStateOf(false)
+    /** Latest weight and body fat, when shared. */
+    var body by mutableStateOf<app.openhealth.data.Body?>(null)
 }
 
 const val HISTORY_DAYS = 366
@@ -98,9 +100,19 @@ class MainActivity : ComponentActivity() {
                     override fun connect() = askAccess.launch(repo.permissions())
                     override fun refresh() = reload()
                     override suspend fun loadDay(date: LocalDate) = this@MainActivity.loadDay(date)
+                    override suspend fun inventory(): List<app.openhealth.data.TypeStatus>? = runCatching { repo.inventory() }
+                        .onSuccess { l -> log.add("hc.check", "allowed" to l.count { it.allowed }, "withData" to l.count { it.newest != null },
+                            "empty" to l.filter { it.allowed && it.newest == null }.joinToString("/") { it.name.replace(" ", "") }) }
+                        .onFailure { log.add("hc.checkerror", "kind" to it.javaClass.simpleName) }
+                        .getOrNull()
                     override suspend fun workoutStats(w: Workout): WorkoutStats? = runCatching { repo.workoutStats(w) }.getOrNull()
                     override fun openSamsung() {
                         packageManager.getLaunchIntentForPackage(SAMSUNG)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    }
+                    override fun openHealthConnect() {
+                        log.add("hc.openpriority")
+                        val i = androidx.health.connect.client.HealthConnectClient.getHealthConnectManageDataIntent(this@MainActivity)
+                        runCatching { startActivity(i) }.onFailure { toast("Couldn't open Health Connect") }
                     }
                     override fun goalReached() = toast("Daily goal reached")
                     override fun exportCsv() = saveCsv.launch("openhealth-steps-${LocalDate.now()}.csv")
@@ -134,7 +146,12 @@ class MainActivity : ComponentActivity() {
                 !repo.available -> Access.Unavailable
                 !runCatching { repo.hasAccess() }.getOrDefault(false) -> Access.Needed
                 else -> runCatching {
-                    state.watchMissing = !repo.granted().containsAll(HealthRepo.WATCH)
+                    val granted = repo.granted()
+                    state.watchMissing = !granted.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
+                    state.body = runCatching { repo.body(granted) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.bodyerror", "kind" to it.javaClass.simpleName) }
+                        .getOrNull()
+                    log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null))
                     val t0 = System.currentTimeMillis()
                     state.history = repo.history(HISTORY_DAYS)
                     log.add("hc.history", "ms" to System.currentTimeMillis() - t0)
@@ -189,7 +206,11 @@ interface Actions {
     fun refresh()
     suspend fun loadDay(date: LocalDate)
     suspend fun workoutStats(w: Workout): WorkoutStats?
+    /** What Health Connect holds per data type (null if it couldn't be read). */
+    suspend fun inventory(): List<app.openhealth.data.TypeStatus>?
     fun openSamsung()
+    /** Health Connect's data screen, where the steps priority list lives. */
+    fun openHealthConnect()
     fun goalReached()
     fun setSettings(goal: Int, miles: Boolean, theme: ThemeChoice)
     fun exportCsv()

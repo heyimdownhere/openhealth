@@ -132,6 +132,15 @@ fun fmtAgo(seconds: Long): String = when {
 
 fun overlap(total: Long, sources: List<SourceSteps>): Long = maxOf(0, sources.sumOf { it.steps } - total)
 
+/**
+ * A source whose own count is clearly above the day's total, so Health Connect left most of
+ * it out: for minutes two apps both recorded, it keeps only the app higher in its priority
+ * list, even when that app counted fewer steps (a phone lying still during a treadmill walk).
+ * Returns the source and how many of its steps were left out at least.
+ */
+fun leftOut(total: Long, sources: List<SourceSteps>): Pair<SourceSteps, Long>? =
+    sources.filter { it.steps - total >= maxOf(500, it.steps / 5) }.maxByOrNull { it.steps }?.let { it to it.steps - total }
+
 /** Friendly names for the apps we expect; anything else shows its package. */
 fun sourceName(pkg: String): String = when {
     pkg == "com.sec.android.app.shealth" -> "Samsung Health"
@@ -166,4 +175,53 @@ fun fmtMinutes(min: Long?): String = when {
     min == null -> "–"
     min >= 60 -> "${min / 60}h ${min % 60}m"
     else -> "${min}m"
+}
+
+/** One weight reading (kilograms). */
+data class WeightPoint(val at: Instant, val kg: Double)
+
+/** Weight and body fat as Samsung Health (or a scale app) shared them; latest first in [series]. */
+data class Body(
+    val series: List<WeightPoint>,
+    val pkg: String,
+    val fatPercent: Double?,
+    val fatAt: Instant?,
+) {
+    val latest: WeightPoint get() = series.first()
+    val source: String get() = sourceName(pkg)
+}
+
+const val KG_PER_LB = 0.45359237
+
+fun fmtWeight(kg: Double, pounds: Boolean): String = "%.1f".format(if (pounds) kg / KG_PER_LB else kg)
+
+/**
+ * Change from the reading closest to [days] days before the latest one (at least half that
+ * long ago, so two readings an hour apart aren't called a trend). Null without such a reading.
+ */
+fun weightChange(series: List<WeightPoint>, days: Long = 30): Double? {
+    val latest = series.maxByOrNull { it.at } ?: return null
+    val target = latest.at.minusSeconds(days * 86400)
+    val old = series.filter { it.at.isBefore(latest.at.minusSeconds(days * 86400 / 2)) }
+        .minByOrNull { Math.abs(it.at.epochSecond - target.epochSecond) } ?: return null
+    return latest.kg - old.kg
+}
+
+/** "+1.2 lb", "−0.4 kg", "no change". */
+fun fmtWeightChange(deltaKg: Double, pounds: Boolean): String {
+    val v = if (pounds) deltaKg / KG_PER_LB else deltaKg
+    if (Math.abs(v) < 0.05) return "no change"
+    return (if (v > 0) "+" else "−") + "%.1f".format(Math.abs(v)) + if (pounds) " lb" else " kg"
+}
+
+/** "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago". */
+fun fmtAgoLong(seconds: Long): String = when {
+    seconds < 86400 -> fmtAgo(seconds)
+    seconds < 2 * 86400 -> "yesterday"
+    else -> "${seconds / 86400} days ago"
+}
+
+/** What Health Connect holds for one data type: the newest record in the last 30 days and who wrote it. */
+data class TypeStatus(val name: String, val allowed: Boolean, val newest: Instant?, val pkg: String?) {
+    val source: String? get() = pkg?.let { sourceName(it) }
 }

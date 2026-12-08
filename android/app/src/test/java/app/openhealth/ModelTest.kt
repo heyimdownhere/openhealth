@@ -82,4 +82,29 @@ class ModelTest {
     @Test fun csv() {
         assertEquals("date,steps\n2026-12-06,5\n2026-12-07,9\n", stepsCsv(hist(5, 9)))
     }
+
+    @Test fun `a source well above the total was left out by priority`() {
+        val pad = SourceSteps("app.openpad", 7611)
+        val src = listOf(pad, SourceSteps("com.android.healthconnect.phone.x", 1645), SourceSteps("com.sec.android.app.shealth", 1535))
+        assertEquals(pad to 4486L, leftOut(3125, src))
+        assertNull(leftOut(9000, src))                                   // OpenPad counted: ordinary overlap
+        assertNull(leftOut(1000, listOf(SourceSteps("a", 1300))))       // small gap: not worth a warning
+    }
+
+    private val t0 = Instant.parse("2026-12-07T08:00:00Z")
+    private fun w(daysAgo: Long, kg: Double) = WeightPoint(t0.minusSeconds(daysAgo * 86400), kg)
+
+    @Test fun `weight change compares with the reading nearest 30 days back`() {
+        assertEquals(-2.0, weightChange(listOf(w(0, 80.0), w(10, 81.0), w(29, 82.0), w(60, 90.0)))!!, 1e-9)
+        assertNull(weightChange(listOf(w(0, 80.0), w(3, 81.0)))) // too recent to call a trend
+        assertNull(weightChange(emptyList()))
+        assertEquals(1.0, weightChange(listOf(w(20, 79.0), w(0, 80.0)))!!, 1e-9) // unsorted, 20 days counts
+    }
+
+    @Test fun `weight formatting`() {
+        assertEquals("176.4", fmtWeight(80.0, true)); assertEquals("80.0", fmtWeight(80.0, false))
+        assertEquals("−2.2 lb", fmtWeightChange(-1.0, true)); assertEquals("+0.5 kg", fmtWeightChange(0.5, false))
+        assertEquals("no change", fmtWeightChange(0.01, false))
+        assertEquals("yesterday", fmtAgoLong(90000)); assertEquals("4 days ago", fmtAgoLong(4 * 86400 + 5)); assertEquals("3 h ago", fmtAgoLong(3 * 3600))
+    }
 }

@@ -14,6 +14,10 @@ import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.WeightRecord
+import kotlin.reflect.KClass
 import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import java.time.Duration
 import androidx.health.connect.client.records.StepsRecord
@@ -51,6 +55,27 @@ class HealthRepo(private val ctx: Context) {
             HealthPermission.getReadPermission(SleepSessionRecord::class),
             HealthPermission.getReadPermission(OxygenSaturationRecord::class),
         )
+
+        /** Weight and body fat (Samsung Health writes the watch's body composition readings): optional. */
+        val BODY: Set<String> = setOf(
+            HealthPermission.getReadPermission(WeightRecord::class),
+            HealthPermission.getReadPermission(BodyFatRecord::class),
+        )
+
+        /** Every type the data check lists, in the order shown. */
+        val TYPES: List<Pair<String, KClass<out Record>>> = listOf(
+            "Steps" to StepsRecord::class,
+            "Distance" to DistanceRecord::class,
+            "Active calories" to ActiveCaloriesBurnedRecord::class,
+            "Total calories" to TotalCaloriesBurnedRecord::class,
+            "Workouts" to ExerciseSessionRecord::class,
+            "Heart rate" to HeartRateRecord::class,
+            "Resting heart rate" to RestingHeartRateRecord::class,
+            "Sleep" to SleepSessionRecord::class,
+            "Blood oxygen" to OxygenSaturationRecord::class,
+            "Weight" to WeightRecord::class,
+            "Body fat" to BodyFatRecord::class,
+        )
     }
 
     private fun feature(f: Int) = runCatching {
@@ -65,6 +90,7 @@ class HealthRepo(private val ctx: Context) {
     fun permissions(): Set<String> = buildSet {
         addAll(CORE)
         addAll(WATCH)
+        addAll(BODY)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
     }
@@ -187,5 +213,49 @@ class HealthRepo(private val ctx: Context) {
     suspend fun stepsToday(zone: ZoneId = ZoneId.systemDefault()): Long {
         val r = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range(LocalDate.now(zone), zone)))
         return r[StepsRecord.COUNT_TOTAL] ?: 0
+    }
+
+    /** Weight readings from the last year (newest first) and the latest body fat; null when none or not allowed. */
+    suspend fun body(granted: Set<String>): Body? {
+        if (HealthPermission.getReadPermission(WeightRecord::class) !in granted) return null
+        val now = Instant.now()
+        val year = TimeRangeFilter.between(now.minus(Duration.ofDays(365)), now)
+        val weights = client.readRecords(ReadRecordsRequest(WeightRecord::class, year, ascendingOrder = false, pageSize = 1000)).records
+        val first = weights.firstOrNull() ?: return null
+        val fat = if (HealthPermission.getReadPermission(BodyFatRecord::class) !in granted) null else runCatching {
+            client.readRecords(ReadRecordsRequest(BodyFatRecord::class, year, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
+        }.getOrNull()
+        return Body(weights.map { WeightPoint(it.time, it.weight.inKilograms) }, first.metadata.dataOrigin.packageName,
+            fat?.percentage?.value, fat?.time)
+    }
+
+    /** For each type: is it allowed, and the newest record in the last 30 days with the app that wrote it. */
+    suspend fun inventory(): List<TypeStatus> {
+        val granted = granted()
+        val now = Instant.now()
+        val range = TimeRangeFilter.between(now.minus(Duration.ofDays(30)), now)
+        return TYPES.map { (name, type) ->
+            if (HealthPermission.getReadPermission(type) !in granted) return@map TypeStatus(name, false, null, null)
+            val r = runCatching {
+                client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
+            }.getOrNull()
+            TypeStatus(name, true, r?.let(::recordTime), r?.metadata?.dataOrigin?.packageName)
+        }
+    }
+
+    // Health Connect's IntervalRecord / InstantaneousRecord are internal: name the types we list.
+    private fun recordTime(r: Record): Instant = when (r) {
+        is StepsRecord -> r.endTime
+        is DistanceRecord -> r.endTime
+        is ActiveCaloriesBurnedRecord -> r.endTime
+        is TotalCaloriesBurnedRecord -> r.endTime
+        is ExerciseSessionRecord -> r.endTime
+        is HeartRateRecord -> r.endTime
+        is SleepSessionRecord -> r.endTime
+        is RestingHeartRateRecord -> r.time
+        is OxygenSaturationRecord -> r.time
+        is WeightRecord -> r.time
+        is BodyFatRecord -> r.time
+        else -> Instant.EPOCH
     }
 }

@@ -199,7 +199,7 @@ private fun ColumnScope.DayContent(
     val d = v.day
     if (isToday && state.samsungInstalled && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
     StepsCard(d, s.goal)
-    Sources(d)
+    Sources(d, actions)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", null, Modifier.weight(1f))
         Tile("ACTIVE CAL", d.activeKcal?.let { fmtInt(Math.round(it)) } ?: "–", "kcal",
@@ -209,6 +209,7 @@ private fun ColumnScope.DayContent(
     v.vitals.sleep?.let { SleepCard(it) }
     v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
     if (v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
+    if (isToday) state.body?.let { WeightCard(it, s.miles) }
     if (state.watchMissing) WatchCard(actions)
     if (isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
         Text("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.",
@@ -270,7 +271,7 @@ private fun StepsCard(d: DayData, goal: Int) {
 
 /** Where the day's steps came from, and how many were counted by two sources but kept once. */
 @Composable
-private fun Sources(d: DayData) {
+private fun Sources(d: DayData, actions: Actions) {
     val pal = LocalPal.current
     if (d.sources.isEmpty()) return Hint("No steps in Health Connect for this day.")
     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -285,8 +286,18 @@ private fun Sources(d: DayData) {
                 Bar(src.steps.toFloat() / max, height = 6)
             }
         }
-        if (d.overlap > 0) {
-            Text("${fmtInt(d.overlap)} steps were counted by more than one source and are only counted once.", color = pal.dim, fontSize = 13.sp)
+        val lost = app.openhealth.data.leftOut(d.steps, d.sources)
+        if (lost != null) {
+            val (src, n) = lost
+            val others = d.sources.filter { it.pkg != src.pkg }.joinToString(" and ") { it.name }
+            Text("About ${fmtInt(n)} of ${src.name}'s steps aren't in the total", fontWeight = FontWeight.SemiBold, color = pal.warn)
+            Text("When two apps record the same minutes, Health Connect keeps only the one higher in its priority list, even if it counted fewer steps. " +
+                "$others ${if (d.sources.size > 2) "are" else "is"} above ${src.name} there. Move ${src.name} to the top: " +
+                "Health Connect → Data and access → Steps → Data sources and priority.", color = pal.dim, fontSize = 13.sp)
+            PadButton("Open Health Connect", actions::openHealthConnect, Modifier.fillMaxWidth())
+        } else if (d.overlap > 0) {
+            Text("${fmtInt(d.overlap)} steps were recorded by more than one app for the same minutes; Health Connect counts those minutes once, from the app highest in its priority list.",
+                color = pal.dim, fontSize = 13.sp)
         }
     }
 }
@@ -429,6 +440,8 @@ private fun SettingsSheet(s: Settings, actions: Actions, onDismiss: () -> Unit) 
     val onChange = actions::setSettings
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    var showCheck by remember { mutableStateOf(false) }
+    if (showCheck) DataCheckSheet(actions) { showCheck = false }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = pal.panel2, contentColor = pal.text) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -442,12 +455,13 @@ private fun SettingsSheet(s: Settings, actions: Actions, onDismiss: () -> Unit) 
                 PadButton("+", { onChange(s.goal + GOAL_STEP, s.miles, s.theme) }, Modifier.width(64.dp),
                     enabled = s.goal + GOAL_STEP <= GOAL_RANGE.last, fontSize = 24.sp, label = "Raise goal")
             }
-            Label("DISTANCE")
-            Choices(listOf(true to "Miles", false to "Kilometres"), s.miles) { onChange(s.goal, it, s.theme) }
+            Label("UNITS")
+            Choices(listOf(true to "mi · lb", false to "km · kg"), s.miles) { onChange(s.goal, it, s.theme) }
             Label("THEME")
             Choices(listOf(ThemeChoice.AUTO to "Auto", ThemeChoice.OLED to "OLED", ThemeChoice.NAVY to "Navy"), s.theme) { onChange(s.goal, s.miles, it) }
             Label("YOUR DATA")
             PadButton("Export daily steps (CSV)", actions::exportCsv, Modifier.fillMaxWidth())
+            PadButton("What's in Health Connect", { showCheck = true }, Modifier.fillMaxWidth())
             Label("TROUBLESHOOTING LOG")
             Text("App events only (no steps, heart rate or other health values). Stays on this phone unless you copy it.", color = pal.dim, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -468,8 +482,8 @@ private fun SettingsSheet(s: Settings, actions: Actions, onDismiss: () -> Unit) 
 private fun WatchCard(actions: Actions) {
     val pal = LocalPal.current
     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("See your watch data", fontWeight = FontWeight.SemiBold)
-        Text("Heart rate, sleep and blood oxygen from your Galaxy Watch, read from Health Connect. Read only, stays on this phone.", color = pal.dim, fontSize = 14.sp)
+        Text("See your watch and body data", fontWeight = FontWeight.SemiBold)
+        Text("Heart rate, sleep, blood oxygen, weight and body fat from your Galaxy Watch, read from Health Connect. Read only, stays on this phone.", color = pal.dim, fontSize = 14.sp)
         PadButton("Allow", actions::connect, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent)
     }
 }
@@ -607,6 +621,85 @@ private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onPick: (
                 .clickable(role = Role.Tab) { tap(); onPick(v) }.semantics { contentDescription = label + if (sel) ", selected" else "" },
                 contentAlignment = Alignment.Center) {
                 Text(label, fontSize = 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) pal.text else pal.dim)
+            }
+        }
+    }
+}
+
+/** Latest weight with its 30-day change, body fat, and the last 90 days as a line. */
+@Composable
+private fun WeightCard(b: app.openhealth.data.Body, pounds: Boolean) {
+    val pal = LocalPal.current
+    val now = Instant.now()
+    val unit = if (pounds) "lb" else "kg"
+    val change = app.openhealth.data.weightChange(b.series)
+    val when_ = app.openhealth.data.fmtAgoLong(Duration.between(b.latest.at, now).seconds)
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("WEIGHT")
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Bottom,
+            modifier = Modifier.semantics(mergeDescendants = true) {}) {
+            Stat("${app.openhealth.data.fmtWeight(b.latest.kg, pounds)} $unit", "$when_ · ${b.source}")
+            change?.let { Stat(app.openhealth.data.fmtWeightChange(it, pounds), "in 30 days") }
+            b.fatPercent?.let { Stat("%.1f%%".format(it), "body fat") }
+        }
+        val recent = b.series.filter { it.at.isAfter(now.minus(Duration.ofDays(90))) }.sortedBy { it.at }
+        if (recent.size >= 2) {
+            val lo = recent.minOf { it.kg }; val hi = recent.maxOf { it.kg }
+            val span = (hi - lo).coerceAtLeast(1.0) // flat line for tiny changes, not a zoomed-in zigzag
+            val t0 = recent.first().at.epochSecond; val t1 = recent.last().at.epochSecond.coerceAtLeast(t0 + 1)
+            Canvas(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = "Weight over the last 90 days" }) {
+                val pts = recent.map { p ->
+                    Offset(size.width * (p.at.epochSecond - t0) / (t1 - t0).toFloat(),
+                        size.height * (1f - ((p.kg - lo) / span).toFloat()) * 0.9f + size.height * 0.05f)
+                }
+                pts.zipWithNext { a, c -> drawLine(pal.accent, a, c, strokeWidth = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round) }
+                drawCircle(pal.accent, 3.5.dp.toPx(), pts.last())
+            }
+            Text("Last 90 days", fontSize = 11.sp, color = pal.dim)
+        }
+    }
+}
+
+/** Which data types Health Connect has, who wrote the newest record and when: answers "is my watch syncing?". */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DataCheckSheet(actions: Actions, onDismiss: () -> Unit) {
+    val pal = LocalPal.current
+    var reload by remember { mutableStateOf(0) }
+    val list by produceState<List<app.openhealth.data.TypeStatus>?>(null, reload) { value = null; value = actions.inventory() ?: emptyList() }
+    val now = Instant.now()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = pal.panel2, contentColor = pal.text) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("What's in Health Connect", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("The newest record of each kind in the last 30 days, and the app that saved it.", color = pal.dim, fontSize = 14.sp)
+            val l = list
+            when {
+                l == null -> Hint("Checking…")
+                l.isEmpty() -> { Hint("Couldn't read Health Connect."); PadButton("Try again", { reload++ }, Modifier.fillMaxWidth()) }
+                else -> {
+                    l.forEach { t ->
+                        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+                            Text(t.name, modifier = Modifier.weight(1f))
+                            val (txt, col) = when {
+                                !t.allowed -> "Not allowed" to pal.dim
+                                t.newest == null -> "Nothing yet" to pal.warn
+                                else -> "${t.source} · ${app.openhealth.data.fmtAgoLong(Duration.between(t.newest, now).seconds.coerceAtLeast(0))}" to pal.text
+                            }
+                            Text(txt, color = col, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1.3f))
+                        }
+                    }
+                    val watch = setOf("Heart rate", "Sleep", "Blood oxygen", "Weight", "Body fat")
+                    if (l.any { it.allowed && it.newest == null && it.name in watch }) {
+                        Text("Nothing yet means no app has shared that kind of data. Samsung Health only shares the kinds switched on for Health Connect: open Samsung Health, then Settings → Health Connect (or Connected services), and check what it shares.",
+                            color = pal.dim, fontSize = 13.sp)
+                        PadButton("Open Samsung Health", actions::openSamsung, Modifier.fillMaxWidth())
+                    }
+                    if (l.any { !it.allowed }) PadButton("Allow the rest", actions::connect, Modifier.fillMaxWidth())
+                    Text("Resting heart rate is often empty: Samsung Health doesn't share it, so the heart card shows the day's range instead.",
+                        color = pal.dim, fontSize = 13.sp)
+                }
             }
         }
     }

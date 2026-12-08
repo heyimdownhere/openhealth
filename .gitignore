@@ -6,3 +6,9 @@ keystore.properties
 .idea/
 *.iml
 .kotlin/
+# Phone dumps and logs: never commit (see ~/projects/.claude/git-hooks)
+dumpstate*
+bugreport*
+*.log
+*.btsnoop
+*.pcap*

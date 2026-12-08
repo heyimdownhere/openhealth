@@ -3,10 +3,10 @@
 Judge every item against the principles in the README: local only, Health
 Connect as the hub, easy/small/quick.
 
-## 0. Lock down Samsung Health meanwhile (no code)
-- [ ] Samsung Health → Settings: turn off Samsung Cloud sync, data sharing, research and personalized content
-- [ ] Keep its Health Connect access (it writes phone + watch steps; it never reads other apps' steps)
-- [ ] Health Connect → Steps → Data sources and priority: decide watch vs phone vs OpenPad order
+## 0. Lock down Samsung Health meanwhile (no code): done 2026-12-07
+- [x] Samsung Health → Settings: turn off Samsung Cloud sync, data sharing, research and personalized content
+- [x] Keep its Health Connect access (it writes phone + watch steps; it never reads other apps' steps)
+- [x] Health Connect → Steps → Data sources and priority: decide watch vs phone vs OpenPad order
 
 ## 1. Phone app MVP: daily activity (read-only from Health Connect)
 Data comes only from Samsung Health (phone + watch) and OpenPad via Health
@@ -27,11 +27,14 @@ removes overlaps between sources by its priority list.
 - [x] First GitHub release (0.1.0)
 - [x] Month view (calendar, tap a day)
 - [x] CSV export of daily steps; local-only troubleshooting log (no health values)
+- [x] 0.2.0: warn when a source's steps were left out by Health Connect's priority list (e.g. phone lying still during an OpenPad walk), with a button to Health Connect
 - [ ] Later, if Samsung Health is dropped: own phone step counting (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION, sample every 15 min, survive reboots) writing `StepsRecord`
 
 ## 2. Watch data (Galaxy Watch 7)
 - [ ] **Via Health Connect first:** read what Samsung Health writes (steps, exercise, heart rate, sleep sessions, SpO2, weight/body fat if shared) and show it. Check which types Samsung actually writes on this phone
 - [x] Heart rate (resting, range, hourly low–high), sleep (duration + stages), blood oxygen: shown when Health Connect has them (optional permission, "See your watch data" card)
+- [x] Settings → **What's in Health Connect**: per data type, the newest record in 30 days, which app wrote it, or "Nothing yet" (with a pointer to Samsung Health's Health Connect settings)
+- Samsung Health's Health Connect write permissions on this phone (2026-12-07): steps, distance, exercise, heart rate, sleep, SpO2, total calories, weight, body fat, BMR, blood pressure, blood glucose, nutrition, VO2 max, height, speed, power. **Not** resting heart rate or active calories, so those stay empty unless another app writes them
 - [ ] Confirm Samsung Health actually writes heart rate / sleep / SpO2 to Health Connect on this phone (none yet on 2026-12-07, though it has the write permissions)
 - [ ] **Own Wear OS app (later, replaces Samsung Health for the watch):**
   - [ ] Research Health Services on Wear OS: passive steps, heart rate, floors, calories; exercise tracking
@@ -41,7 +44,8 @@ removes overlaps between sources by its priority list.
   - [ ] Decide what to drop: ECG and blood pressure are certified Samsung apps (not replaceable); sleep staging and energy score are Samsung algorithms
 
 ## 3. More Samsung Health features (pick by value)
-- [ ] Weight and body composition (manual entry, or from the watch's BIA if the SDK allows)
+- [x] Weight and body fat, read from Health Connect (Samsung Health shares the watch's BIA readings there): latest, 30-day change, 90-day line on Today; units setting is now mi · lb / km · kg
+- [ ] Manual weight entry (would be OpenHealth's first write to Health Connect)
 - [ ] Water and food log (simple, manual)
 - [ ] Stress / HRV trend (only from data the watch provides)
 - [ ] Goals and gentle reminders (local notifications only)
