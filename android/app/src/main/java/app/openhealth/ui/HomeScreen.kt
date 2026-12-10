@@ -60,6 +60,8 @@ import app.openhealth.data.DaySteps
 import app.openhealth.data.DayView
 import app.openhealth.data.GOAL_RANGE
 import app.openhealth.data.GOAL_STEP
+import app.openhealth.data.REMINDER_RANGE
+import app.openhealth.data.REMINDER_STEP
 import app.openhealth.data.ThemeChoice
 import app.openhealth.data.Workout
 import app.openhealth.data.average
@@ -465,6 +467,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
                 PadButton("+", { onChange(s.goal + GOAL_STEP, s.miles, s.theme) }, Modifier.width(64.dp),
                     enabled = s.goal + GOAL_STEP <= GOAL_RANGE.last, fontSize = 24.sp, label = "Raise goal")
             }
+            ReminderSettings(state, actions)
             Label("YOU")
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(pal.panel).clickable(role = Role.Button) { editProfile = true }
                 .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -496,6 +499,32 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
             Text("OpenHealth reads from Health Connect and only saves the height and weight you enter. It has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
                 color = pal.dim, fontSize = 13.sp)
         }
+    }
+}
+
+/** Settings → evening reminder: on/off, the time in half-hour steps, and a fix when notifications are off. */
+@Composable
+private fun ReminderSettings(state: AppState, actions: Actions) {
+    val s = state.settings
+    val pal = LocalPal.current
+    Label("EVENING REMINDER")
+    Text("One notification at this time on days you haven't reached your step goal yet. Nothing on days you have.",
+        color = pal.dim, fontSize = 13.sp)
+    Choices(listOf(false to "Off", true to "On"), s.reminderOn) { actions.setReminder(it, s.reminderMinute) }
+    if (!s.reminderOn) return
+    val m = s.reminderMinute
+    val time = java.time.LocalTime.of(m / 60, m % 60).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        PadButton("−", { actions.setReminder(true, m - REMINDER_STEP) }, Modifier.width(64.dp),
+            enabled = m - REMINDER_STEP >= REMINDER_RANGE.first, fontSize = 24.sp, label = "Earlier")
+        Text(time, style = Numbers, fontSize = 28.sp, modifier = Modifier.weight(1f).semantics { contentDescription = "Reminder at $time" },
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        PadButton("+", { actions.setReminder(true, m + REMINDER_STEP) }, Modifier.width(64.dp),
+            enabled = m + REMINDER_STEP <= REMINDER_RANGE.last, fontSize = 24.sp, label = "Later")
+    }
+    if (!state.notifyAllowed) {
+        Text("Notifications are off for OpenHealth, so the reminder can't show.", color = pal.warn, fontSize = 13.sp)
+        PadButton("Turn on notifications", actions::openNotificationSettings, Modifier.fillMaxWidth())
     }
 }
 

@@ -24,6 +24,16 @@ class Prefs(context: Context) {
         get() = runCatching { ThemeChoice.valueOf(p.getString("theme", "AUTO")!!) }.getOrDefault(ThemeChoice.AUTO)
         set(v) = p.edit().putString("theme", v.name).apply()
 
+    /** Evening reminder when the step goal isn't reached yet (off until turned on). */
+    var reminderOn: Boolean
+        get() = p.getBoolean("reminder.on", false)
+        set(v) = p.edit().putBoolean("reminder.on", v).apply()
+
+    /** Reminder time, minutes after midnight. */
+    var reminderMinute: Int
+        get() = p.getInt("reminder.minute", REMINDER_DEFAULT).takeIf { it in REMINDER_RANGE } ?: REMINDER_DEFAULT
+        set(v) = p.edit().putInt("reminder.minute", v.coerceIn(REMINDER_RANGE)).apply()
+
     /** The day the "goal reached" buzz last played, so it plays once a day. */
     var celebrated: String?
         get() = p.getString("celebrated", null)

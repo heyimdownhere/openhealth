@@ -1,0 +1,7 @@
+<!-- Status bar icon: the launcher heart, filling the frame. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="52" android:viewportHeight="52">
+    <group android:translateX="-28" android:translateY="-29.5">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M54,76 C40,66 30,58 30,47 C30,40 35,35 41.5,35 C46,35 50,37.5 54,42 C58,37.5 62,35 66.5,35 C73,35 78,40 78,47 C78,58 68,66 54,76 Z"/>
+    </group>
+</vector>

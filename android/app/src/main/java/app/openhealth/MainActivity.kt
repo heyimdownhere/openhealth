@@ -42,7 +42,10 @@ sealed interface Access {
     data class Failed(val message: String) : Access
 }
 
-class Settings(val goal: Int, val miles: Boolean, val theme: ThemeChoice)
+data class Settings(
+    val goal: Int, val miles: Boolean, val theme: ThemeChoice,
+    val reminderOn: Boolean = false, val reminderMinute: Int = app.openhealth.data.REMINDER_DEFAULT,
+)
 
 /** Everything the screen shows; the activity owns it, the UI only reads it. */
 class AppState {
@@ -63,6 +66,8 @@ class AppState {
     var body by mutableStateOf<app.openhealth.data.Body?>(null)
     /** Latest height from Health Connect (any app, or typed in here). */
     var height by mutableStateOf<app.openhealth.data.Height?>(null)
+    /** Notifications are allowed (else the reminder can't show). */
+    var notifyAllowed by mutableStateOf(true)
 }
 
 const val HISTORY_DAYS = 366
@@ -114,6 +119,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        log.add("notify.access", "granted" to ok)
+        state.notifyAllowed = Reminder.allowed(this)
+    }
+
+    private fun readSettings() = Settings(prefs.goal, prefs.miles, prefs.theme, prefs.reminderOn, prefs.reminderMinute)
+
     private val saveCsv = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri == null) return@registerForActivityResult
         val rows = state.history.size
@@ -127,7 +139,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        state.settings = Settings(prefs.goal, prefs.miles, prefs.theme)
+        state.settings = readSettings()
+        state.notifyAllowed = Reminder.allowed(this)
+        Reminder.schedule(this) // keeps the alarm set even if Android dropped it
         log.add("app.start", "v" to BuildConfig.VERSION_NAME, "sdk" to android.os.Build.VERSION.SDK_INT)
         setContent {
             AppTheme(palFor(state.settings.theme)) {
@@ -158,8 +172,21 @@ class MainActivity : ComponentActivity() {
                     override fun clearLog() { log.clear(); toast("Log cleared") }
                     override fun setSettings(goal: Int, miles: Boolean, theme: ThemeChoice) {
                         prefs.goal = goal; prefs.miles = miles; prefs.theme = theme
-                        state.settings = Settings(prefs.goal, miles, theme)
+                        state.settings = readSettings()
                         StepsWidget.refresh(this@MainActivity)
+                    }
+                    override fun setReminder(on: Boolean, minute: Int) {
+                        if (on != prefs.reminderOn) log.add("reminder.set", "on" to on)
+                        prefs.reminderOn = on; prefs.reminderMinute = minute
+                        state.settings = readSettings()
+                        Reminder.schedule(this@MainActivity)
+                        if (on && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                            askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    override fun openNotificationSettings() {
+                        val i = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                        runCatching { startActivity(i) }.onFailure { toast("Couldn't open notification settings") }
                     }
                 })
             }
@@ -180,6 +207,7 @@ class MainActivity : ComponentActivity() {
         state.refreshing = true
         try {
             state.samsungInstalled = packageManager.getLaunchIntentForPackage(SAMSUNG) != null
+            state.notifyAllowed = Reminder.allowed(this)
             state.access = when {
                 !repo.available -> Access.Unavailable
                 !runCatching { repo.hasAccess() }.getOrDefault(false) -> Access.Needed
@@ -234,6 +262,7 @@ class MainActivity : ComponentActivity() {
         prefs.cacheSteps(v.day.steps)
         StepsWidget.refresh(this)
         val todayKey = LocalDate.now().toString()
+        if (v.day.steps >= prefs.goal) Reminder.dismiss(this) // a "steps to go" note would be out of date
         if (v.day.steps >= prefs.goal && prefs.celebrated != todayKey) {
             prefs.celebrated = todayKey
             state.celebrate++
@@ -256,6 +285,10 @@ interface Actions {
     fun openHealthConnect()
     fun goalReached()
     fun setSettings(goal: Int, miles: Boolean, theme: ThemeChoice)
+    /** Evening reminder on/off and its time (minutes after midnight). */
+    fun setReminder(on: Boolean, minute: Int)
+    /** Android's notification settings for OpenHealth. */
+    fun openNotificationSettings()
     fun exportCsv()
     fun logText(): String
     fun clearLog()

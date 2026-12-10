@@ -49,7 +49,7 @@ removes overlaps between sources by its priority list.
 - [ ] OpenPad: use the weight from Health Connect for walk calories (the treadmill's own kcal assumes a default weight)
 - [ ] Water and food log (simple, manual)
 - [ ] Stress / HRV trend (only from data the watch provides)
-- [ ] Goals and gentle reminders (local notifications only)
+- [x] Goals and gentle reminders (local notifications only): Settings → Evening reminder, off by default; one notification at the chosen time only when the step goal isn't reached (with "about N minutes of walking"), set again after a restart
 - [x] Home-screen widget: today's steps
 
 ## Not doing
