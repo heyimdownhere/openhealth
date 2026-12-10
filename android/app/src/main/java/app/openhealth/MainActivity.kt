@@ -86,12 +86,14 @@ class MainActivity : ComponentActivity() {
     private val repo by lazy { HealthRepo(this) }
     private val prefs by lazy { Prefs(this) }
     private val state = AppState()
+    /** Cached day pages to read again when next shown. */
+    private val stale = app.openhealth.data.StaleDays()
 
     private val log by lazy { AppLog(java.io.File(filesDir, "log.txt")) }
 
     private val askAccess = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { got ->
         log.add("hc.access", "granted" to got.size)
-        state.days.clear()
+        stale.markAll(state.days.keys) // newly allowed data shows on each page as it's read again
         reload()
     }
 
@@ -283,10 +285,10 @@ class MainActivity : ComponentActivity() {
                     val t0 = System.currentTimeMillis()
                     state.history = repo.history(HISTORY_DAYS)
                     log.add("hc.history", "ms" to System.currentTimeMillis() - t0)
-                    // Keep pages already shown on screen; refresh today and drop the rest.
-                    val keep = state.days.keys.toList()
-                    state.days.clear(); state.failedDays.clear()
-                    (keep + LocalDate.now()).distinct().forEach { loadDay(it) }
+                    // Refresh today in place; other cached days are read again when next shown
+                    // (the page on screen follows from updatedAt), keeping the old page until then.
+                    stale.markAll(state.days.keys)
+                    refreshDay(LocalDate.now())
                     state.updatedAt = Instant.now()
                     Access.Ready
                 }.onSuccess { log.add("hc.load", "days" to state.days.size) }
@@ -299,8 +301,9 @@ class MainActivity : ComponentActivity() {
 
     private val inFlight = mutableSetOf<LocalDate>()
 
+    /** Read a day that isn't cached yet or went stale; a stale page stays shown until the new one is in. */
     private suspend fun loadDay(date: LocalDate) {
-        if (state.days.containsKey(date) || !inFlight.add(date)) return
+        if (!stale.needsRead(date, state.days.containsKey(date)) || !inFlight.add(date)) return
         try { load1(date) } finally { inFlight.remove(date) }
     }
 
@@ -317,6 +320,7 @@ class MainActivity : ComponentActivity() {
             .also { log.add("hc.day", "ms" to System.currentTimeMillis() - t0, "vitalsMs" to repo.lastVitalsMs) }
             .onSuccess { v ->
                 state.days[date] = v
+                stale.read(date); state.failedDays.remove(date)
                 if (date == LocalDate.now()) log.add("hc.vitals", "heart" to (v.vitals.heart != null), "sleep" to (v.vitals.sleep != null), "spo2" to (v.vitals.spo2 != null), "err" to (repo.lastVitalsError ?: "none"))
                 if (date == LocalDate.now()) today(v)
             }
@@ -339,6 +343,7 @@ class MainActivity : ComponentActivity() {
 interface Actions {
     fun connect()
     fun refresh()
+    /** Read [date] if it isn't cached or went stale; the cached page stays shown meanwhile. */
     suspend fun loadDay(date: LocalDate)
     suspend fun workoutStats(w: Workout): WorkoutStats?
     /** What Health Connect holds per data type (null if it couldn't be read). */

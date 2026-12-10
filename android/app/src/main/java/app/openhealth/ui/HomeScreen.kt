@@ -173,7 +173,8 @@ private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
         PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = actions::refresh, modifier = Modifier.fillMaxSize()) {
             HorizontalPager(pager, Modifier.fillMaxSize(), key = { dateOf(it).toString() }) { page ->
                 val date = dateOf(page)
-                LaunchedEffect(date, state.updatedAt) { if (state.days[date] == null) actions.loadDay(date) }
+                // Reads the day if it isn't cached or went stale at the last refresh (the shown page stays).
+                LaunchedEffect(date, state.updatedAt) { actions.loadDay(date) }
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     val v = state.days[date]
