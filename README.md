@@ -25,7 +25,7 @@ Build and install: `android/install.sh debug` (separate "OpenHealth Debug" app),
 | Phone steps | Samsung Health → Health Connect (own step counting later, only if Samsung Health is dropped) | phase 1 |
 | Treadmill walks | OpenPad → Health Connect | already works (OpenPad 0.3.0) |
 | Galaxy Watch 7 | Samsung Health (locked down, local only) → Health Connect | phase 2 |
-| Galaxy Watch 7, without Samsung Health | own Wear OS app (Health Services) | later, see TODO |
+| Galaxy Watch 7, without Samsung Health | own Wear OS app (Health Services) | later: [research notes](docs/wear-os.md) |
 
 ## Honest limits
 - **Watch data needs a bridge.** Today only Samsung Health syncs the Galaxy

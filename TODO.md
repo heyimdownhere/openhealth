@@ -36,11 +36,12 @@ removes overlaps between sources by its priority list.
 - [x] Settings → **What's in Health Connect**: per data type, the newest record in 30 days, which app wrote it, or "Nothing yet" (with a pointer to Samsung Health's Health Connect settings)
 - Samsung Health's Health Connect write permissions on this phone (2026-12-07): steps, distance, exercise, heart rate, sleep, SpO2, total calories, weight, body fat, BMR, blood pressure, blood glucose, nutrition, VO2 max, height, speed, power. **Not** resting heart rate or active calories, so those stay empty unless another app writes them
 - [ ] Confirm Samsung Health actually writes heart rate / sleep / SpO2 to Health Connect on this phone (none yet on 2026-12-07, though it has the write permissions)
-- [ ] **Own Wear OS app (later, replaces Samsung Health for the watch):**
-  - [ ] Research Health Services on Wear OS: passive steps, heart rate, floors, calories; exercise tracking
-  - [ ] Data path watch → phone without any cloud: Wearable Data Layer (Bluetooth, Google Play services) vs a direct BLE channel; check that Data Layer doesn't need the internet
+- [ ] **Own Wear OS app (later, replaces Samsung Health for the watch):** research notes in [docs/wear-os.md](docs/wear-os.md)
+  - [x] Research Health Services on Wear OS: passive steps, heart rate, floors, calories; exercise tracking (passive client fits; no sleep stages or HRV there)
+  - [x] Data path watch → phone without any cloud: Wearable Data Layer (Bluetooth, Google Play services) vs a direct BLE channel; check that Data Layer doesn't need the internet. Found: Data Layer falls back to Google's servers (encrypted) when Bluetooth is down, so it's either "nearby phone only" or our own BLE link
+  - [ ] Decide the data path (Data Layer to a nearby phone only, or own BLE link)
   - [ ] Battery impact of passive monitoring vs Samsung's own
-  - [ ] Samsung Health Sensor SDK (raw PPG, skin temperature, BIA): needs Samsung partner approval; check terms and whether data can stay local
+  - [x] Samsung Health Sensor SDK (raw PPG, skin temperature, BIA): needs Samsung partner approval; check terms and whether data can stay local. Found: developer mode works without approval, distributing needs the Partner Program (terms unpublished); doesn't share with Samsung Health; network use not documented, confirm offline on the watch
   - [ ] Decide what to drop: ECG and blood pressure are certified Samsung apps (not replaceable); sleep staging and energy score are Samsung algorithms
 
 ## 3. More Samsung Health features (pick by value)
