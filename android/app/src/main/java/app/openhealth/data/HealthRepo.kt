@@ -40,9 +40,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.Period
 import java.time.ZoneId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 class HealthRepo(private val ctx: Context) {
     private val client by lazy { HealthConnectClient.getOrCreate(ctx) }
@@ -141,10 +143,16 @@ class HealthRepo(private val ctx: Context) {
     @Volatile var lastVitalsMs = 0L
     @Volatile var lastVitalsError: String? = null
 
-    suspend fun granted(): Set<String> = client.permissionController.getGrantedPermissions()
+    suspend fun granted(): Set<String> = bg { client.permissionController.getGrantedPermissions() }
+
+    /**
+     * Health Connect calls and turning records into the app's data run off the main thread
+     * (an HRV read alone can be tens of thousands of records); callers get the result back on theirs.
+     */
+    private suspend fun <T> bg(block: suspend CoroutineScope.() -> T): T = withContext(Dispatchers.Default, block)
 
     /** Heart rate, last night's sleep and blood oxygen for [date]; parts not allowed or empty are null. */
-    suspend fun vitals(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Vitals = coroutineScope {
+    suspend fun vitals(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Vitals = bg {
         val range = range(date, zone)
         fun ok(r: kotlin.reflect.KClass<out androidx.health.connect.client.records.Record>) =
             HealthPermission.getReadPermission(r) in granted
@@ -196,7 +204,7 @@ class HealthRepo(private val ctx: Context) {
      * Everything one day page shows. [granted] is the permission set the caller already has.
      * The totals, workouts, watch data and water / food are independent: read side by side.
      */
-    suspend fun day(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): DayView = coroutineScope {
+    suspend fun day(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): DayView = bg {
         val range = range(date, zone)
         val day = async {
             val r = client.aggregate(AggregateRequest(
@@ -234,7 +242,7 @@ class HealthRepo(private val ctx: Context) {
     }
 
     /** De-duplicated steps per day for the last [days] days, today last. One query. */
-    suspend fun history(days: Int, zone: ZoneId = ZoneId.systemDefault()): List<DaySteps> {
+    suspend fun history(days: Int, zone: ZoneId = ZoneId.systemDefault()): List<DaySteps> = bg {
         val today = LocalDate.now(zone)
         val first = today.minusDays(days - 1L)
         val groups = client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(
@@ -243,17 +251,17 @@ class HealthRepo(private val ctx: Context) {
             Period.ofDays(1),
         ))
         val byDay = groups.associate { it.startTime.toLocalDate() to (it.result[StepsRecord.COUNT_TOTAL] ?: 0L) }
-        return (0 until days.toLong()).map { first.plusDays(it) }.map { DaySteps(it, byDay[it] ?: 0) }
+        (0 until days.toLong()).map { first.plusDays(it) }.map { DaySteps(it, byDay[it] ?: 0) }
     }
 
     /** What the recording app measured during one workout. */
-    suspend fun workoutStats(w: Workout): WorkoutStats {
+    suspend fun workoutStats(w: Workout): WorkoutStats = bg {
         val r = client.aggregate(AggregateRequest(
             setOf(StepsRecord.COUNT_TOTAL, DistanceRecord.DISTANCE_TOTAL, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
                 TotalCaloriesBurnedRecord.ENERGY_TOTAL),
             TimeRangeFilter.between(w.start, w.end), setOf(DataOrigin(w.pkg)),
         ))
-        return WorkoutStats(
+        WorkoutStats(
             steps = r[StepsRecord.COUNT_TOTAL],
             meters = r[DistanceRecord.DISTANCE_TOTAL]?.inMeters,
             activeKcal = r[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories,
@@ -262,28 +270,28 @@ class HealthRepo(private val ctx: Context) {
     }
 
     /** Today's de-duplicated steps (used by the widget, possibly in the background). */
-    suspend fun stepsToday(zone: ZoneId = ZoneId.systemDefault()): Long {
+    suspend fun stepsToday(zone: ZoneId = ZoneId.systemDefault()): Long = bg {
         val r = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range(LocalDate.now(zone), zone)))
-        return r[StepsRecord.COUNT_TOTAL] ?: 0
+        r[StepsRecord.COUNT_TOTAL] ?: 0
     }
 
     /** Weight readings from the last year (newest first) and the latest body fat; null when none or not allowed. */
-    suspend fun body(granted: Set<String>): Body? {
-        if (HealthPermission.getReadPermission(WeightRecord::class) !in granted) return null
+    suspend fun body(granted: Set<String>): Body? = bg {
+        if (HealthPermission.getReadPermission(WeightRecord::class) !in granted) return@bg null
         val now = Instant.now()
         val year = TimeRangeFilter.between(now.minus(Duration.ofDays(365)), now)
         val weights = client.readRecords(ReadRecordsRequest(WeightRecord::class, year, ascendingOrder = false, pageSize = 1000)).records
-        val first = weights.firstOrNull() ?: return null
+        val first = weights.firstOrNull() ?: return@bg null
         val fat = if (HealthPermission.getReadPermission(BodyFatRecord::class) !in granted) null else runCatching {
             client.readRecords(ReadRecordsRequest(BodyFatRecord::class, year, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
         }.getOrNull()
-        return Body(weights.map { WeightPoint(it.time, it.weight.inKilograms) }, first.metadata.dataOrigin.packageName,
+        Body(weights.map { WeightPoint(it.time, it.weight.inKilograms) }, first.metadata.dataOrigin.packageName,
             fat?.percentage?.value, fat?.time)
     }
 
     /** Daily HRV averages for the last 30 days; null when not allowed or none. */
-    suspend fun hrv(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Hrv? {
-        if (HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class) !in granted) return null
+    suspend fun hrv(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Hrv? = bg {
+        if (HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class) !in granted) return@bg null
         val now = Instant.now()
         val range = TimeRangeFilter.between(now.minus(Duration.ofDays(30)), now)
         val records = mutableListOf<HeartRateVariabilityRmssdRecord>()
@@ -293,17 +301,17 @@ class HealthRepo(private val ctx: Context) {
             records += page.records
             token = page.pageToken
         } while (token != null && records.size < 50_000)
-        val newest = records.maxByOrNull { it.time } ?: return null
+        val newest = records.maxByOrNull { it.time } ?: return@bg null
         val days = dailyHrv(records.map { HrvPoint(it.time, it.heartRateVariabilityMillis) }, zone)
-        return Hrv(days, newest.metadata.dataOrigin.packageName)
+        Hrv(days, newest.metadata.dataOrigin.packageName)
     }
 
     /** For each type: is it allowed, and the newest record in the last 30 days with the app that wrote it. */
-    suspend fun inventory(): List<TypeStatus> {
+    suspend fun inventory(): List<TypeStatus> = bg {
         val granted = granted()
         val now = Instant.now()
         val range = TimeRangeFilter.between(now.minus(Duration.ofDays(30)), now)
-        return TYPES.map { (name, type) ->
+        TYPES.map { (name, type) ->
             if (HealthPermission.getReadPermission(type) !in granted) return@map TypeStatus(name, false, null, null)
             val r = runCatching {
                 client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
@@ -333,25 +341,25 @@ class HealthRepo(private val ctx: Context) {
     }
 
     /** The newest height any app saved (height rarely changes, so look back ten years). */
-    suspend fun height(granted: Set<String>): Height? {
-        if (HealthPermission.getReadPermission(HeightRecord::class) !in granted) return null
+    suspend fun height(granted: Set<String>): Height? = bg {
+        if (HealthPermission.getReadPermission(HeightRecord::class) !in granted) return@bg null
         val now = Instant.now()
-        return client.readRecords(ReadRecordsRequest(HeightRecord::class,
+        client.readRecords(ReadRecordsRequest(HeightRecord::class,
             TimeRangeFilter.between(now.minus(Duration.ofDays(3653)), now), ascendingOrder = false, pageSize = 1))
             .records.firstOrNull()?.let { Height(it.height.inMeters, it.metadata.dataOrigin.packageName) }
     }
 
     /** The day's water and food entries from every app; null when neither may be read. */
-    suspend fun intake(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Intake? {
+    suspend fun intake(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Intake? = bg {
         val canWater = HealthPermission.getReadPermission(HydrationRecord::class) in granted
         val canFood = HealthPermission.getReadPermission(NutritionRecord::class) in granted
-        if (!canWater && !canFood) return null
+        if (!canWater && !canFood) return@bg null
         val range = range(date, zone)
         val water = if (!canWater) emptyList() else client.readRecords(ReadRecordsRequest(HydrationRecord::class, range, pageSize = 500))
             .records.map { WaterEntry(it.metadata.id, it.endTime, it.volume.inMilliliters, it.metadata.dataOrigin.packageName) }
         val food = if (!canFood) emptyList() else client.readRecords(ReadRecordsRequest(NutritionRecord::class, range, pageSize = 500))
             .records.map { FoodEntry(it.metadata.id, it.startTime, it.name, it.energy?.inKilocalories, it.mealType, it.metadata.dataOrigin.packageName) }
-        return Intake(canWater, canFood, water, food.sortedBy { it.at })
+        Intake(canWater, canFood, water, food.sortedBy { it.at })
     }
 
     /** Log a drink now (a one-minute span ending now, as Health Connect wants a start and an end). */

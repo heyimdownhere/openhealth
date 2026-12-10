@@ -33,10 +33,12 @@ import app.openhealth.ui.HomeScreen
 import app.openhealth.ui.palFor
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 
@@ -282,9 +284,13 @@ class MainActivity : ComponentActivity() {
         if (state.refreshing) return
         state.refreshing = true
         try {
-            state.samsungInstalled = packageManager.getLaunchIntentForPackage(SAMSUNG) != null
+            // Package manager lookups: off the main thread too.
+            val (samsung, available) = withContext(Dispatchers.Default) {
+                (packageManager.getLaunchIntentForPackage(SAMSUNG) != null) to repo.available
+            }
+            state.samsungInstalled = samsung
             state.notifyAllowed = Reminder.allowed(this)
-            if (!repo.available) { state.access = Access.Unavailable; return }
+            if (!available) { state.access = Access.Unavailable; return }
             val g = checkGranted()
             if (!HealthRepo.hasAccess(g)) { state.access = Access.Needed; return }
             state.watchMissing = !g.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
