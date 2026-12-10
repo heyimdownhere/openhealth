@@ -39,6 +39,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import android.os.SystemClock
+import app.openhealth.data.PROFILE_MAX_AGE_MS
+import app.openhealth.data.due
+import app.openhealth.data.historyDaysToRead
+import app.openhealth.data.mergeHistory
 import java.time.Instant
 import java.time.LocalDate
 
@@ -88,6 +95,22 @@ class AppState {
 }
 
 const val HISTORY_DAYS = 366
+
+/**
+ * What this process has read, so a refresh (or a new screen after a rotation) reads only what
+ * may have changed. In memory only, like the rest of the app's state. Main thread only.
+ */
+private object Reads {
+    var granted: Set<String>? = null
+    var history: List<DaySteps> = emptyList()
+    /** The day the whole year of steps was last read. */
+    var historyOn: LocalDate? = null
+    var body: app.openhealth.data.Body? = null
+    var height: app.openhealth.data.Height? = null
+    /** When weight and height were last read (elapsedRealtime), null = read them next time. */
+    var profileAt: Long? = null
+    var hrv: app.openhealth.data.HrvRead? = null
+}
 private const val SAMSUNG = "com.sec.android.app.shealth"
 
 class MainActivity : ComponentActivity() {
@@ -138,6 +161,7 @@ class MainActivity : ComponentActivity() {
         }.onSuccess {
             log.add("hc.save", "height" to (heightM != null), "weight" to (kg != null))
             toast("Saved to Health Connect")
+            Reads.profileAt = null
             reload()
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it
@@ -196,7 +220,7 @@ class MainActivity : ComponentActivity() {
             AppTheme(palFor(state.settings.theme)) {
                 HomeScreen(state, object : Actions {
                     override fun connect() = askAccess.launch(repo.permissions())
-                    override fun refresh() = reload()
+                    override fun refresh() = reload(force = true)
                     override suspend fun loadDay(date: LocalDate) = this@MainActivity.loadDay(date)
                     override suspend fun inventory(): List<app.openhealth.data.TypeStatus>? = runCatching { repo.inventory() }
                         .onSuccess { l -> log.add("hc.check", "allowed" to l.count { it.allowed }, "withData" to l.count { it.newest != null },
@@ -258,7 +282,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         // Health Connect allows reads only while the app is on screen: refresh on
-        // every return to the app, and every 5 minutes while it stays open.
+        // every return to the app, and every 5 minutes while it stays open. A refresh is
+        // light (today, the last week of steps, new HRV readings), so the count stays current.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (true) { load(); delay(5 * 60_000L) }
@@ -266,7 +291,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun reload() { lifecycleScope.launch { load() } }
+    /** Refresh; [force] also reads weight and height again (a pull to refresh, a save). */
+    private fun reload(force: Boolean = false) { lifecycleScope.launch { load(force) } }
+
+    /** A refresh was asked for while one was running: run another when it ends. */
+    private var again: Boolean? = null
 
     /** Health Connect permissions granted at the last check, passed to every read. */
     private var granted: Set<String> = emptySet()
@@ -280,8 +309,8 @@ class MainActivity : ComponentActivity() {
     private suspend fun <T> optional(event: String, read: suspend () -> T): Result<T> = runCatching { read() }
         .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add(event, "kind" to it.javaClass.simpleName) }
 
-    private suspend fun load() {
-        if (state.refreshing) return
+    private suspend fun load(force: Boolean = false) {
+        if (state.refreshing) { again = (again ?: false) || force; return }
         state.refreshing = true
         try {
             // Package manager lookups: off the main thread too.
@@ -294,6 +323,12 @@ class MainActivity : ComponentActivity() {
             val g = checkGranted()
             if (!HealthRepo.hasAccess(g)) { state.access = Access.Needed; return }
             state.watchMissing = !g.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
+            // Different grants can mean different data: read everything again.
+            if (Reads.granted != g) { Reads.granted = g; Reads.historyOn = null; Reads.profileAt = null; Reads.hrv = null }
+            // A new screen (after a rotation, say) starts from what this process already read.
+            if (state.history.isEmpty()) state.history = Reads.history
+            if (!state.bodyKnown && Reads.profileAt != null) { state.body = Reads.body; state.height = Reads.height; state.bodyKnown = true }
+            if (state.hrv == null) state.hrv = Reads.hrv?.hrv
             // Show the day screen at once; today is read first, then the rest side by side.
             state.access = Access.Ready
             // Refresh today in place; other cached days are read again when next shown
@@ -301,20 +336,37 @@ class MainActivity : ComponentActivity() {
             stale.markAll(state.days.keys)
             refreshDay(LocalDate.now())
             state.updatedAt = Instant.now()
+            val profile = force || due(Reads.profileAt, SystemClock.elapsedRealtime(), PROFILE_MAX_AGE_MS)
             coroutineScope {
+                // The year of steps once a day; after that only the last week, merged in.
                 launch {
                     val t0 = System.currentTimeMillis()
-                    optional("hc.historyerror") { repo.history(HISTORY_DAYS) }.onSuccess { state.history = it }
-                    log.add("hc.history", "ms" to System.currentTimeMillis() - t0)
+                    val day = LocalDate.now()
+                    val n = historyDaysToRead(Reads.historyOn, day, HISTORY_DAYS)
+                    optional("hc.historyerror") { repo.history(n) }.onSuccess { recent ->
+                        val h = if (n == HISTORY_DAYS) recent else mergeHistory(Reads.history, recent, day, HISTORY_DAYS)
+                        Reads.history = h; Reads.historyOn = day; state.history = h
+                    }
+                    log.add("hc.history", "ms" to System.currentTimeMillis() - t0, "days" to n)
                 }
-                launch { optional("hc.bodyerror") { repo.body(g) }.onSuccess { state.body = it }; state.bodyKnown = true }
-                launch { optional("hc.heighterror") { repo.height(g) }.onSuccess { state.height = it } }
-                launch { optional("hc.hrverror") { repo.hrv(g) }.onSuccess { state.hrv = it } }
+                // Weight and height: at launch, after a save or a pull, and at most hourly otherwise.
+                if (profile) launch {
+                    val at = SystemClock.elapsedRealtime()
+                    val body = async { optional("hc.bodyerror") { repo.body(g) }.onSuccess { state.body = it; Reads.body = it } }
+                    val height = async { optional("hc.heighterror") { repo.height(g) }.onSuccess { state.height = it; Reads.height = it } }
+                    val ok = body.await().isSuccess
+                    state.bodyKnown = true
+                    if (height.await().isSuccess && ok) Reads.profileAt = at
+                }
+                // HRV: days that are over are kept; only newer readings are read.
+                launch { optional("hc.hrverror") { repo.hrv(g, Reads.hrv) }.onSuccess { Reads.hrv = it; state.hrv = it?.hrv } }
             }
-            log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null), "hrv" to (state.hrv != null))
+            if (profile) log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null), "hrv" to (state.hrv != null))
             log.add("hc.load", "days" to state.days.size)
         } finally {
             state.refreshing = false
+            val next = again; again = null
+            if (next != null && currentCoroutineContext().isActive) reload(next)
         }
     }
 

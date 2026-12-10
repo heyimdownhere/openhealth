@@ -289,11 +289,20 @@ class HealthRepo(private val ctx: Context) {
             fat?.percentage?.value, fat?.time)
     }
 
-    /** Daily HRV averages for the last 30 days; null when not allowed or none. */
-    suspend fun hrv(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Hrv? = bg {
+    /**
+     * Daily HRV averages for the last 30 days; null when not allowed. With [last] (an earlier
+     * read), days that were over by then are kept and only readings from the day before that
+     * read onwards are read again.
+     */
+    suspend fun hrv(granted: Set<String>, last: HrvRead? = null, zone: ZoneId = ZoneId.systemDefault()): HrvRead? = bg {
         if (HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class) !in granted) return@bg null
         val now = Instant.now()
-        val range = TimeRangeFilter.between(now.minus(Duration.ofDays(30)), now)
+        val today = LocalDate.now(zone)
+        val windowStart = now.minus(Duration.ofDays(30))
+        val oldest = windowStart.atZone(zone).toLocalDate()
+        val from = hrvReadFrom(last, today, oldest)
+        val start = from?.let { maxOf(it.atStartOfDay(zone).toInstant(), windowStart) } ?: windowStart
+        val range = TimeRangeFilter.between(start, now)
         val records = mutableListOf<HeartRateVariabilityRmssdRecord>()
         var token: String? = null
         do { // a watch can save a reading every few minutes: read every page (bounded)
@@ -301,9 +310,10 @@ class HealthRepo(private val ctx: Context) {
             records += page.records
             token = page.pageToken
         } while (token != null && records.size < 50_000)
-        val newest = records.maxByOrNull { it.time } ?: return@bg null
-        val days = dailyHrv(records.map { HrvPoint(it.time, it.heartRateVariabilityMillis) }, zone)
-        Hrv(days, newest.metadata.dataOrigin.packageName)
+        val fresh = dailyHrv(records.map { HrvPoint(it.time, it.heartRateVariabilityMillis) }, zone)
+        val pkg = records.maxByOrNull { it.time }?.metadata?.dataOrigin?.packageName
+        if (from == null || last == null) HrvRead(today, fresh, pkg)
+        else HrvRead(today, mergeHrv(last.days, fresh, from, oldest), pkg ?: last.pkg)
     }
 
     /** For each type: is it allowed, and the newest record in the last 30 days with the app that wrote it. */
