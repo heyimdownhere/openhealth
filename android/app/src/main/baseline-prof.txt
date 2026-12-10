@@ -1,0 +1,5 @@
+# Baseline profile: compile all of OpenHealth's own code ahead of time at install, so the
+# first launch and first swipes don't run in the interpreter. Library rules (Compose etc.)
+# come with the libraries. Install with ./install.sh to apply it on a sideloaded build.
+HSPLapp/openhealth/**->**(**)
+Lapp/openhealth/**;
