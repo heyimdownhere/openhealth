@@ -5,7 +5,7 @@ Health without the cloud sync, accounts, ads, "AI coaching" or data sharing.
 Sister project to [OpenPad](https://github.com/heyimdownhere/openpad) (the
 WalkingPad controller), and shares its rules.
 
-**Status:** phase 1 in progress: a day view from Health Connect (steps from every source counted once, sources, distance, calories, workouts, 7-day chart, streak) a steps widget, an optional evening reminder when the step goal isn't reached (a local notification), and height and weight entry (the only data OpenHealth saves to Health Connect). Design rules: the private `design` repo. See [TODO.md](TODO.md).
+**Status:** phase 1 in progress: a day view from Health Connect (steps from every source counted once, sources, distance, calories, workouts, 7-day chart, streak) a steps widget, an optional evening reminder when the step goal isn't reached (a local notification), height and weight entry, and a water and food log (what you type in is the only data OpenHealth saves to Health Connect). Design rules: the private `design` repo. See [TODO.md](TODO.md).
 
 Build and install: `android/install.sh debug` (separate "OpenHealth Debug" app), `android/install.sh test` for unit tests.
 
@@ -13,7 +13,7 @@ Build and install: `android/install.sh debug` (separate "OpenHealth Debug" app),
 1. **Nothing leaves the phone.** No internet permission, no accounts, no
    analytics, no cloud backup, no AI services. Export is a file you choose to save.
 2. **Health Connect is the hub.** Android's on-device health store (built in
-   since Android 14). OpenHealth reads there (and writes only the height and weight you type in), so OpenPad, the watch
+   since Android 14). OpenHealth reads there (and writes only what you type in: height, weight, water and food), so OpenPad, the watch
    and other apps all meet in one local place.
 3. **Easy, small, quick.** One clear daily screen. No frameworks beyond what
    Android needs (Kotlin + Compose, like OpenPad).

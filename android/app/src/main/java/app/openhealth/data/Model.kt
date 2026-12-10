@@ -81,7 +81,7 @@ fun sleepSummary(sessionSeconds: Long, stages: List<StageSpan>): Pair<Long, List
 data class Vitals(val heart: HeartDay?, val sleep: Sleep?, val spo2: Double?)
 
 /** One page of the day view. */
-data class DayView(val day: DayData, val workouts: List<Workout>, val vitals: Vitals = Vitals(null, null, null))
+data class DayView(val day: DayData, val workouts: List<Workout>, val vitals: Vitals = Vitals(null, null, null), val intake: Intake? = null)
 
 /** Days of [month] laid out Monday-first, with nulls before the 1st. */
 fun monthGrid(month: java.time.YearMonth): List<LocalDate?> {

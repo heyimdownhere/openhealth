@@ -18,6 +18,10 @@ import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.HeightRecord
+import androidx.health.connect.client.records.HydrationRecord
+import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Volume
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Length
 import androidx.health.connect.client.units.Mass
@@ -73,6 +77,16 @@ class HealthRepo(private val ctx: Context) {
             HealthPermission.getWritePermission(WeightRecord::class),
         )
 
+        /** Water and food you log: read them (from any app) and save your own entries. */
+        val LOG: Set<String> = setOf(
+            HealthPermission.getReadPermission(HydrationRecord::class),
+            HealthPermission.getWritePermission(HydrationRecord::class),
+            HealthPermission.getReadPermission(NutritionRecord::class),
+            HealthPermission.getWritePermission(NutritionRecord::class),
+        )
+        val WATER_WRITE: Set<String> = setOf(HealthPermission.getReadPermission(HydrationRecord::class), HealthPermission.getWritePermission(HydrationRecord::class))
+        val FOOD_WRITE: Set<String> = setOf(HealthPermission.getReadPermission(NutritionRecord::class), HealthPermission.getWritePermission(NutritionRecord::class))
+
         /** Every type the data check lists, in the order shown. */
         val TYPES: List<Pair<String, KClass<out Record>>> = listOf(
             "Steps" to StepsRecord::class,
@@ -87,6 +101,8 @@ class HealthRepo(private val ctx: Context) {
             "Weight" to WeightRecord::class,
             "Body fat" to BodyFatRecord::class,
             "Height" to HeightRecord::class,
+            "Water" to HydrationRecord::class,
+            "Food" to NutritionRecord::class,
         )
     }
 
@@ -104,6 +120,7 @@ class HealthRepo(private val ctx: Context) {
         addAll(WATCH)
         addAll(BODY)
         addAll(PROFILE)
+        addAll(LOG)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
         if (feature(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
     }
@@ -191,7 +208,8 @@ class HealthRepo(private val ctx: Context) {
         val t = System.currentTimeMillis()
         val v = vitals(date, granted, zone)
         lastVitalsMs = System.currentTimeMillis() - t
-        return DayView(day, workouts, v)
+        val intake = runCatching { intake(date, granted, zone) }.getOrNull()
+        return DayView(day, workouts, v, intake)
     }
 
     /** De-duplicated steps per day for the last [days] days, today last. One query. */
@@ -270,6 +288,8 @@ class HealthRepo(private val ctx: Context) {
         is WeightRecord -> r.time
         is BodyFatRecord -> r.time
         is HeightRecord -> r.time
+        is HydrationRecord -> r.endTime
+        is NutritionRecord -> r.endTime
         else -> Instant.EPOCH
     }
 
@@ -281,6 +301,39 @@ class HealthRepo(private val ctx: Context) {
             TimeRangeFilter.between(now.minus(Duration.ofDays(3653)), now), ascendingOrder = false, pageSize = 1))
             .records.firstOrNull()?.let { Height(it.height.inMeters, it.metadata.dataOrigin.packageName) }
     }
+
+    /** The day's water and food entries from every app; null when neither may be read. */
+    suspend fun intake(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Intake? {
+        val canWater = HealthPermission.getReadPermission(HydrationRecord::class) in granted
+        val canFood = HealthPermission.getReadPermission(NutritionRecord::class) in granted
+        if (!canWater && !canFood) return null
+        val range = range(date, zone)
+        val water = if (!canWater) emptyList() else client.readRecords(ReadRecordsRequest(HydrationRecord::class, range, pageSize = 500))
+            .records.map { WaterEntry(it.metadata.id, it.endTime, it.volume.inMilliliters, it.metadata.dataOrigin.packageName) }
+        val food = if (!canFood) emptyList() else client.readRecords(ReadRecordsRequest(NutritionRecord::class, range, pageSize = 500))
+            .records.map { FoodEntry(it.metadata.id, it.startTime, it.name, it.energy?.inKilocalories, it.mealType, it.metadata.dataOrigin.packageName) }
+        return Intake(canWater, canFood, water, food.sortedBy { it.at })
+    }
+
+    /** Log a drink now (a one-minute span ending now, as Health Connect wants a start and an end). */
+    suspend fun saveWater(ml: Double): WaterEntry {
+        val now = Instant.now(); val start = now.minusSeconds(60)
+        val off = ZoneId.systemDefault().rules.getOffset(now)
+        val id = client.insertRecords(listOf(HydrationRecord(start, off, now, off, Volume.milliliters(ml), Metadata.manualEntry()))).recordIdsList.first()
+        return WaterEntry(id, now, ml, ctx.packageName)
+    }
+
+    suspend fun saveFood(name: String?, kcal: Double?, meal: Int): FoodEntry {
+        val now = Instant.now(); val start = now.minusSeconds(60)
+        val off = ZoneId.systemDefault().rules.getOffset(now)
+        val id = client.insertRecords(listOf(NutritionRecord(startTime = start, startZoneOffset = off, endTime = now, endZoneOffset = off,
+            metadata = Metadata.manualEntry(), energy = kcal?.let { Energy.kilocalories(it) }, name = name, mealType = meal))).recordIdsList.first()
+        return FoodEntry(id, start, name, kcal, meal, ctx.packageName)
+    }
+
+    /** Remove an entry OpenHealth saved (Health Connect refuses other apps' entries). */
+    suspend fun deleteWater(id: String) = client.deleteRecords(HydrationRecord::class, listOf(id), emptyList())
+    suspend fun deleteFood(id: String) = client.deleteRecords(NutritionRecord::class, listOf(id), emptyList())
 
     /** Save what the user typed in, marked as entered by hand. */
     suspend fun saveHeight(meters: Double) {

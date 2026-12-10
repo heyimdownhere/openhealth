@@ -3,7 +3,7 @@
 
     <!-- Privacy: no INTERNET permission. The app cannot reach the network. -->
 
-    <!-- Health Connect: reads activity and body data; writes only height and weight typed in by hand. Everything stays on the phone. -->
+    <!-- Health Connect: reads activity and body data; writes only height, weight, water and food typed in by hand. Everything stays on the phone. -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_DISTANCE" />
     <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
@@ -21,6 +21,11 @@
     <uses-permission android:name="android.permission.health.READ_HEIGHT" />
     <uses-permission android:name="android.permission.health.WRITE_HEIGHT" />
     <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+    <!-- Water and food log: your own entries, plus any other app's for the same day. -->
+    <uses-permission android:name="android.permission.health.READ_HYDRATION" />
+    <uses-permission android:name="android.permission.health.WRITE_HYDRATION" />
+    <uses-permission android:name="android.permission.health.READ_NUTRITION" />
+    <uses-permission android:name="android.permission.health.WRITE_NUTRITION" />
     <!-- Optional: days older than 30 days back, and keeping the widget current. -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />

@@ -19,6 +19,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.openhealth.data.DaySteps
+import app.openhealth.data.FoodEntry
+import app.openhealth.data.Intake
+import app.openhealth.data.WaterEntry
 import app.openhealth.data.DayView
 import app.openhealth.data.HealthRepo
 import app.openhealth.data.Prefs
@@ -86,26 +89,33 @@ class MainActivity : ComponentActivity() {
         reload()
     }
 
-    /** Height and weight waiting for write permission, saved once it's given. */
-    private var pendingProfile: Pair<Double?, Double?>? = null
+    /** A save waiting for Health Connect permission: what it needs, and the save itself. */
+    private var pendingWrite: Pair<Set<String>, suspend () -> Unit>? = null
 
     private val askWrite = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { got ->
-        val p = pendingProfile; pendingProfile = null
+        val p = pendingWrite; pendingWrite = null
         log.add("hc.writeaccess", "granted" to got.size)
-        if (p != null) lifecycleScope.launch { saveProfile(p.first, p.second, askIfNeeded = false) }
+        if (p != null) lifecycleScope.launch {
+            if (runCatching { repo.granted() }.getOrDefault(emptySet()).containsAll(p.first)) p.second()
+            else toast("Health Connect didn't allow saving")
+        }
     }
 
-    private suspend fun saveProfile(heightM: Double?, kg: Double?, askIfNeeded: Boolean = true) {
-        val granted = runCatching { repo.granted() }.getOrDefault(emptySet())
+    /** Run [save] now if Health Connect allows [need], else ask (for [ask]) first and run it once allowed. */
+    private suspend fun withWrite(need: Set<String>, ask: Set<String>, save: suspend () -> Unit) {
+        if (runCatching { repo.granted() }.getOrDefault(emptySet()).containsAll(need)) save()
+        else { pendingWrite = need to save; askWrite.launch(ask + need) }
+    }
+
+    private suspend fun saveProfile(heightM: Double?, kg: Double?) {
         val need = buildSet {
             if (heightM != null) add(androidx.health.connect.client.permission.HealthPermission.getWritePermission(androidx.health.connect.client.records.HeightRecord::class))
             if (kg != null) add(androidx.health.connect.client.permission.HealthPermission.getWritePermission(androidx.health.connect.client.records.WeightRecord::class))
         }
-        if (!granted.containsAll(need)) {
-            if (askIfNeeded) { pendingProfile = heightM to kg; askWrite.launch(HealthRepo.PROFILE + HealthRepo.BODY) }
-            else toast("Health Connect didn't allow saving")
-            return
-        }
+        withWrite(need, HealthRepo.PROFILE + HealthRepo.BODY) { saveProfileNow(heightM, kg) }
+    }
+
+    private suspend fun saveProfileNow(heightM: Double?, kg: Double?) {
         runCatching {
             heightM?.let { repo.saveHeight(it) }
             kg?.let { repo.saveWeight(it) }
@@ -125,6 +135,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readSettings() = Settings(prefs.goal, prefs.miles, prefs.theme, prefs.reminderOn, prefs.reminderMinute)
+
+    /**
+     * Change today's water or food log: [op] saves or deletes in Health Connect and returns how
+     * the shown list changes, applied to the newest state so quick taps all count.
+     */
+    private fun editIntake(event: String, need: Set<String>, op: suspend () -> (Intake) -> Intake) {
+        lifecycleScope.launch {
+            withWrite(need, HealthRepo.LOG) {
+                runCatching { op() }
+                    .onSuccess { change ->
+                        log.add("intake.$event")
+                        val date = LocalDate.now()
+                        val v = state.days[date]
+                        val i = v?.intake
+                        if (v != null && i != null) state.days[date] = v.copy(intake = change(i)) else refreshDay(date)
+                    }
+                    .onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        log.add("intake.error", "kind" to it.javaClass.simpleName); toast("Couldn't save")
+                    }
+            }
+        }
+    }
 
     private val saveCsv = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -165,6 +198,18 @@ class MainActivity : ComponentActivity() {
                         log.add("hc.openpriority")
                         val i = androidx.health.connect.client.HealthConnectClient.getHealthConnectManageDataIntent(this@MainActivity)
                         runCatching { startActivity(i) }.onFailure { toast("Couldn't open Health Connect") }
+                    }
+                    override fun addWater(ml: Double) = editIntake("water.add", HealthRepo.WATER_WRITE) {
+                        val e = repo.saveWater(ml); { i -> i.copy(water = i.water + e) }
+                    }
+                    override fun removeWater(e: WaterEntry) = editIntake("water.remove", HealthRepo.WATER_WRITE) {
+                        repo.deleteWater(e.id); { i -> i.copy(water = i.water.filter { it.id != e.id }) }
+                    }
+                    override fun addFood(name: String?, kcal: Double?, meal: Int) = editIntake("food.add", HealthRepo.FOOD_WRITE) {
+                        val e = repo.saveFood(name, kcal, meal); { i -> i.copy(food = (i.food + e).sortedBy { it.at }) }
+                    }
+                    override fun removeFood(e: FoodEntry) = editIntake("food.remove", HealthRepo.FOOD_WRITE) {
+                        repo.deleteFood(e.id); { i -> i.copy(food = i.food.filter { it.id != e.id }) }
                     }
                     override fun goalReached() = toast("Daily goal reached")
                     override fun exportCsv() = saveCsv.launch("openhealth-steps-${LocalDate.now()}.csv")
@@ -245,6 +290,12 @@ class MainActivity : ComponentActivity() {
         try { load1(date) } finally { inFlight.remove(date) }
     }
 
+    /** Read a day again, keeping the shown page until the new one is in. */
+    private suspend fun refreshDay(date: LocalDate) {
+        if (!inFlight.add(date)) return
+        try { load1(date) } finally { inFlight.remove(date) }
+    }
+
     private suspend fun load1(date: LocalDate) {
         val t0 = System.currentTimeMillis()
         runCatching { repo.day(date) }
@@ -284,6 +335,11 @@ interface Actions {
     /** Health Connect's data screen, where the steps priority list lives. */
     fun openHealthConnect()
     fun goalReached()
+    /** Today's water and food log (saved in Health Connect). */
+    fun addWater(ml: Double)
+    fun removeWater(e: WaterEntry)
+    fun addFood(name: String?, kcal: Double?, meal: Int)
+    fun removeFood(e: FoodEntry)
     fun setSettings(goal: Int, miles: Boolean, theme: ThemeChoice)
     /** Evening reminder on/off and its time (minutes after midnight). */
     fun setReminder(on: Boolean, minute: Int)

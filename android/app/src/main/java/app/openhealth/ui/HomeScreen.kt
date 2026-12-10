@@ -113,7 +113,7 @@ private fun NotReady(access: Access, actions: Actions) {
         Access.Unavailable -> Hint("Health Connect isn't available on this phone. On Android 13, install Health Connect from the Play Store.")
         Access.Needed -> {
             Text("Connect to Health Connect", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Hint("OpenHealth reads your steps, distance, calories and workouts from Health Connect, where Samsung Health (phone and Galaxy Watch) and OpenPad save them. Read only, and nothing leaves this phone.")
+            Hint("OpenHealth reads your steps, distance, calories and workouts from Health Connect, where Samsung Health (phone and Galaxy Watch) and OpenPad save them. It saves only what you type in (height, weight, water and food), and nothing leaves this phone.")
             PadButton("Allow access", actions::connect, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent, height = 56.dp)
         }
         is Access.Failed -> {
@@ -212,6 +212,8 @@ private fun ColumnScope.DayContent(
     v.vitals.sleep?.let { SleepCard(it) }
     v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
     if (v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
+    // Log water and food today; other days show what was logged, if anything.
+    if (isToday || v.intake?.isEmpty == false) IntakeCard(v.intake, isToday, s.miles, actions)
     if (isToday) {
         var editProfile by remember { mutableStateOf(false) }
         val b = state.body
@@ -496,7 +498,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
                 }, Modifier.weight(1f))
                 PadButton("Clear", actions::clearLog, Modifier.weight(1f))
             }
-            Text("OpenHealth reads from Health Connect and only saves the height and weight you enter. It has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
+            Text("OpenHealth reads from Health Connect and only saves the height, weight, water and food you enter. It has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
                 color = pal.dim, fontSize = 13.sp)
         }
     }
@@ -818,6 +820,114 @@ private fun ProfileSheet(state: AppState, actions: Actions, onDismiss: () -> Uni
     }
 }
 
+/** Today's water (a glass per tap, "−" takes back the last one) and food (calories and a list). */
+@Composable
+private fun IntakeCard(i: app.openhealth.data.Intake?, editable: Boolean, imperial: Boolean, actions: Actions) {
+    val pal = LocalPal.current
+    var adding by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf<app.openhealth.data.FoodEntry?>(null) }
+    val ml = i?.waterMl ?: 0.0
+    val food = i?.food.orEmpty()
+    val time = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Label("WATER & FOOD")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                Text(app.openhealth.data.fmtGlasses(ml, imperial), style = Numbers, fontSize = 22.sp)
+                Text("water · ${app.openhealth.data.fmtVolume(ml, imperial)}", color = pal.dim, fontSize = 13.sp)
+            }
+            if (editable) {
+                val last = i?.lastWater
+                PadButton("−", { last?.let(actions::removeWater) }, Modifier.width(56.dp), bg = pal.line, enabled = last != null,
+                    fontSize = 22.sp, label = "Take back the last glass")
+                PadButton("+", { actions.addWater(app.openhealth.data.glassMl(imperial)) }, Modifier.width(56.dp),
+                    bg = pal.accent, fg = pal.onAccent, fontSize = 22.sp, label = "Add a glass of water")
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                Text(i?.kcal?.let { "${fmtInt(Math.round(it))} kcal" } ?: "–", style = Numbers, fontSize = 22.sp)
+                Text(when (food.size) { 0 -> "food · nothing logged"; 1 -> "food · 1 entry"; else -> "food · ${food.size} entries" },
+                    color = pal.dim, fontSize = 13.sp)
+            }
+            if (editable) PadButton("Add food", { adding = true }, bg = pal.line)
+        }
+        food.forEach { f ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { open = f }
+                .padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+                Text(f.at.atZone(ZoneId.systemDefault()).format(time), color = pal.dim, fontSize = 13.sp, modifier = Modifier.width(72.dp))
+                Text(f.label, modifier = Modifier.weight(1f).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                f.kcal?.let { Text("${fmtInt(Math.round(it))} kcal", style = Numbers, fontSize = 15.sp) }
+            }
+        }
+        if (editable && i == null) Text("Saved in Health Connect on this phone, so your other apps can use it too.", color = pal.dim, fontSize = 13.sp)
+    }
+    if (adding) AddFoodSheet(actions) { adding = false }
+    open?.let { FoodSheet(it, editable, actions) { open = null } }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddFoodSheet(actions: Actions, onDismiss: () -> Unit) {
+    val pal = LocalPal.current
+    var name by remember { mutableStateOf("") }
+    var kcal by remember { mutableStateOf("") }
+    var meal by remember { mutableStateOf(app.openhealth.data.defaultMeal(java.time.LocalTime.now())) }
+    val k = app.openhealth.data.parseKcal(kcal)
+    val badK = kcal.isNotBlank() && k == null
+    val ok = (name.isNotBlank() || k != null) && !badK
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = pal.panel2, contentColor = pal.text) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Add food", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Label("WHAT")
+            androidx.compose.material3.OutlinedTextField(
+                value = name, onValueChange = { name = it.take(60) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                placeholder = { Text("Oatmeal, coffee, a sandwich…", color = pal.dim) },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+                colors = fieldColors(), shape = RoundedCornerShape(14.dp),
+            )
+            Label("CALORIES (IF YOU KNOW THEM)")
+            NumberField(kcal, { kcal = it.take(6) }, "kcal", Modifier.fillMaxWidth())
+            if (badK) Text("Enter calories from 1 to 5,000.", color = pal.warn, fontSize = 13.sp)
+            Label("MEAL")
+            Segmented(app.openhealth.data.MEALS.map { it to app.openhealth.data.mealName(it)!! }, meal) { meal = it }
+            PadButton("Save", { actions.addFood(name.trim().ifEmpty { null }, k, meal); onDismiss() },
+                Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent, enabled = ok, height = 56.dp)
+            Text("Saved in Health Connect on this phone, marked as entered by hand. Nothing leaves the phone.", color = pal.dim, fontSize = 13.sp)
+        }
+    }
+}
+
+/** One food entry; OpenHealth's own entries can be deleted (today), other apps' are changed in that app. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FoodSheet(f: app.openhealth.data.FoodEntry, editable: Boolean, actions: Actions, onDismiss: () -> Unit) {
+    val pal = LocalPal.current
+    val zone = ZoneId.systemDefault()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = pal.panel2, contentColor = pal.text) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(f.label, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(listOfNotNull(f.at.atZone(zone).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)),
+                app.openhealth.data.mealName(f.meal)?.takeIf { it != f.label },
+                f.kcal?.let { "${fmtInt(Math.round(it))} kcal" }, f.source).joinToString(" · "), color = pal.dim, fontSize = 14.sp)
+            when {
+                f.mine && editable -> PadButton("Delete", { actions.removeFood(f); onDismiss() }, Modifier.fillMaxWidth(), bg = pal.stop, fg = pal.text)
+                !f.mine -> Hint("Saved by ${f.source}: change or remove it there.")
+            }
+        }
+    }
+}
+
+@Composable
+private fun fieldColors() = LocalPal.current.let { pal ->
+    androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = pal.accent, unfocusedBorderColor = pal.line, cursorColor = pal.accent,
+        focusedTextColor = pal.text, unfocusedTextColor = pal.text)
+}
+
 @Composable
 private fun NumberField(value: String, onChange: (String) -> Unit, unit: String, modifier: Modifier, decimal: Boolean = true) {
     val pal = LocalPal.current
@@ -827,9 +937,7 @@ private fun NumberField(value: String, onChange: (String) -> Unit, unit: String,
         suffix = { Text(unit, color = pal.dim) },
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
             keyboardType = if (decimal) androidx.compose.ui.text.input.KeyboardType.Decimal else androidx.compose.ui.text.input.KeyboardType.Number),
-        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = pal.accent, unfocusedBorderColor = pal.line, cursorColor = pal.accent,
-            focusedTextColor = pal.text, unfocusedTextColor = pal.text),
+        colors = fieldColors(),
         shape = RoundedCornerShape(14.dp),
     )
 }
