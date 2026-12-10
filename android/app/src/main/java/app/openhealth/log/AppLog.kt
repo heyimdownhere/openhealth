@@ -55,21 +55,33 @@ class AppLog(private val file: File? = null, private val now: () -> Long = { Sys
     private val io = if (file != null) Executors.newSingleThreadScheduledExecutor { Thread(it, "log").apply { isDaemon = true } } else null
     @Volatile private var saveQueued = false
     private var previous: String = "" // text from earlier runs, loaded once
+    private var cleared = false
 
     init {
-        file?.takeIf { it.exists() }?.let { f ->
-            previous = runCatching { f.readText() }.getOrDefault("").lines().takeLast(MAX_ENTRIES).joinToString("\n").trim()
+        // Read earlier runs on the log thread: the app creates its log on the main thread at start.
+        io?.execute {
+            val old = file?.takeIf { it.exists() }?.let { f ->
+                runCatching { f.readText() }.getOrDefault("").lines().takeLast(MAX_ENTRIES).joinToString("\n").trim()
+            } ?: ""
+            synchronized(this) { if (!cleared) previous = old }
         }
     }
 
+    /** Only the time is taken on the caller's thread; checking and scrubbing run on the log thread (in order). */
     fun add(event: String, vararg detail: Pair<String, Any?>) {
+        val t = Math.round((now() - t0) / 100.0) / 10.0
+        val io = io ?: return append(t, event, detail)
+        io.execute { append(t, event, detail) }
+        scheduleSave()
+    }
+
+    private fun append(t: Double, event: String, detail: Array<out Pair<String, Any?>>) {
         val e = if (EVENT_RE.matches(event)) event else "invalid.event"
-        val entry = LogEntry(Math.round((now() - t0) / 100.0) / 10.0, e, clean(detail))
+        val entry = LogEntry(t, e, clean(detail))
         synchronized(this) {
             entries.addLast(entry)
             while (entries.size > MAX_ENTRIES) entries.removeFirst()
         }
-        scheduleSave()
     }
 
     fun entries(): List<LogEntry> = synchronized(this) { entries.toList() }
@@ -77,12 +89,12 @@ class AppLog(private val file: File? = null, private val now: () -> Long = { Sys
     /** Lines from this run, preceded by earlier runs (a blank line between runs). */
     fun text(): String {
         val cur = entries().joinToString("\n") { it.line() }
-        val all = listOf(previous, cur).filter { it.isNotBlank() }.joinToString("\n\n")
+        val all = listOf(synchronized(this) { previous }, cur).filter { it.isNotBlank() }.joinToString("\n\n")
         return all.lines().takeLast(MAX_ENTRIES + 20).joinToString("\n").trim()
     }
 
     fun clear() {
-        synchronized(this) { entries.clear(); previous = "" }
+        synchronized(this) { entries.clear(); previous = ""; cleared = true }
         io?.execute { file?.delete() }
     }
 

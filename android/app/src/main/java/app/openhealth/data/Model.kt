@@ -166,7 +166,15 @@ fun exerciseName(type: Int): String = when (type) {
     else -> "Workout"
 }
 
-fun fmtInt(n: Long): String = java.text.NumberFormat.getIntegerInstance().format(n)
+// NumberFormat is slow to create and not thread-safe: one per thread, made again if the locale changes.
+private val intFormat = ThreadLocal<Pair<java.util.Locale, java.text.NumberFormat>>()
+
+fun fmtInt(n: Long): String {
+    val locale = java.util.Locale.getDefault(java.util.Locale.Category.FORMAT)
+    val f = intFormat.get()?.takeIf { it.first == locale }
+        ?: (locale to java.text.NumberFormat.getIntegerInstance(locale)).also { intFormat.set(it) }
+    return f.second.format(n)
+}
 
 fun fmtDistance(meters: Double?, miles: Boolean): String =
     if (meters == null) "–" else "%.2f".format(if (miles) meters / 1609.344 else meters / 1000.0)
