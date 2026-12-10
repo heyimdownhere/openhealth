@@ -34,8 +34,8 @@ android {
         applicationId = "app.openhealth"
         minSdk = 33
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.1"
+        versionCode = 7
+        versionName = "0.4.2"
     }
 
     signingConfigs {
@@ -90,9 +90,11 @@ android {
     }
 
     packaging {
-        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/*.version", "DebugProbesKt.bin", "kotlin-tooling-metadata.json",
-            // Library license / metadata files and Kotlin reflection data nothing here reads.
-            "/META-INF/androidx/**", "kotlin/**.kotlin_builtins")
+        // Kotlin reflection data nothing here reads. The libraries' license texts
+        // (META-INF/androidx, AL2.0, LGPL2.1) stay in the APK: Apache 2.0 asks for them.
+        resources.excludes += setOf("/META-INF/*.version", "DebugProbesKt.bin", "kotlin-tooling-metadata.json",
+            "kotlin/**.kotlin_builtins")
+        resources.pickFirsts += setOf("/META-INF/{AL2.0,LGPL2.1}")
     }
 
     testOptions {
