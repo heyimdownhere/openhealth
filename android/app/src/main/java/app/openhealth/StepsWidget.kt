@@ -26,8 +26,8 @@ class StepsWidget : AppWidgetProvider() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val prefs = Prefs(context)
-                // Background read: works only if the user allowed it; otherwise keep the cache.
-                withTimeoutOrNull(8_000) { runCatching { HealthRepo(context).stepsToday() }.getOrNull() }
+                // Background read: only if the user allowed it (as the app last saw); otherwise keep the cache.
+                if (prefs.backgroundRead) withTimeoutOrNull(8_000) { runCatching { HealthRepo(context).stepsToday() }.getOrNull() }
                     ?.let { prefs.cacheSteps(it) }
                 render(context, manager, ids)
             } finally {

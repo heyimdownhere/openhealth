@@ -303,6 +303,11 @@ class MainActivity : ComponentActivity() {
     /** The current grants (kept for later reads); empty if they can't be read. */
     private suspend fun checkGranted(): Set<String> =
         runCatching { repo.granted() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .onSuccess { g ->
+                // The widget skips its background read when that isn't allowed.
+                val bg = androidx.health.connect.client.permission.HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in g
+                if (prefs.backgroundRead != bg) prefs.backgroundRead = bg
+            }
             .getOrDefault(emptySet()).also { if (it.isNotEmpty()) granted = it }
 
     /** Run an optional read; a failure is logged (its kind only, never a value). */

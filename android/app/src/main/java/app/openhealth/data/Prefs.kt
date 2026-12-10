@@ -60,6 +60,11 @@ class Prefs(context: Context) {
         get() = p.getString("celebrated", null)
         set(v) = p.edit().putString("celebrated", v).apply()
 
+    /** Health Connect lets the app read in the background (as of the app's last check): the widget reads only then. */
+    var backgroundRead: Boolean
+        get() = p.getBoolean("hc.background", false)
+        set(v) = p.edit().putBoolean("hc.background", v).apply()
+
     /** Last step count the app saw today, for the widget when it can't read in the background. */
     fun cacheSteps(steps: Long, now: Long = System.currentTimeMillis()) =
         p.edit().putLong("cache.steps", steps).putLong("cache.at", now).putString("cache.day", LocalDate.now().toString()).apply()
