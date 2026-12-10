@@ -77,6 +77,8 @@ class AppState {
     val failedDays = mutableStateMapOf<LocalDate, String>()
     var updatedAt by mutableStateOf<Instant?>(null)
     var refreshing by mutableStateOf(false)
+    /** The user pulled to refresh (or tapped "Try again"): only then the spinner shows. */
+    var pulling by mutableStateOf(false)
     /** Bumped when today's goal is first reached, to play the buzz once. */
     var celebrate by mutableIntStateOf(0)
     var samsungInstalled by mutableStateOf(false)
@@ -220,7 +222,7 @@ class MainActivity : ComponentActivity() {
             AppTheme(palFor(state.settings.theme)) {
                 HomeScreen(state, object : Actions {
                     override fun connect() = askAccess.launch(repo.permissions())
-                    override fun refresh() = reload(force = true)
+                    override fun refresh() { state.pulling = true; reload(force = true) }
                     override suspend fun loadDay(date: LocalDate) = this@MainActivity.loadDay(date)
                     override suspend fun inventory(): List<app.openhealth.data.TypeStatus>? = runCatching { repo.inventory() }
                         .onSuccess { l -> log.add("hc.check", "allowed" to l.count { it.allowed }, "withData" to l.count { it.newest != null },
@@ -371,7 +373,8 @@ class MainActivity : ComponentActivity() {
         } finally {
             state.refreshing = false
             val next = again; again = null
-            if (next != null && currentCoroutineContext().isActive) reload(next)
+            // A pull during an automatic refresh keeps its spinner until its own refresh is done.
+            if (next != null && currentCoroutineContext().isActive) reload(next) else state.pulling = false
         }
     }
 

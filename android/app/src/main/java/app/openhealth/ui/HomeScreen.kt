@@ -180,7 +180,7 @@ private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
         onNext = if (selected != today) ({ go(selected.plusDays(1)) }) else null,
         onSettings = onSettings)
     Box(Modifier.fillMaxSize()) {
-        PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = actions::refresh, modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = state.pulling, onRefresh = actions::refresh, modifier = Modifier.fillMaxSize()) {
             HorizontalPager(pager, Modifier.fillMaxSize(), key = { dateOf(it).toString() }) { page ->
                 val date = dateOf(page)
                 // Reads the day if it isn't cached or went stale at the last refresh (the shown page stays).
