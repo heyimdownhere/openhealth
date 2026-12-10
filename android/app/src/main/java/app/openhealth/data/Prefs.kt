@@ -5,6 +5,22 @@ import java.time.LocalDate
 
 enum class ThemeChoice { AUTO, OLED, NAVY }
 
+/** Cards on the day screen that can be hidden in Settings. Steps are always shown. */
+enum class Card(val label: String) {
+    ACTIVITY("Distance, calories, workout time"),
+    SLEEP("Sleep"),
+    HEART("Heart rate and blood oxygen"),
+    HRV("Heart rate variability"),
+    INTAKE("Water and food"),
+    WEIGHT("Weight and height"),
+    CHART("Week and month chart"),
+    WORKOUTS("Workouts"),
+}
+
+/** Stored names back to cards; names from older or newer versions are ignored. */
+fun parseHidden(names: Set<String>?): Set<Card> =
+    names.orEmpty().mapNotNull { n -> Card.entries.firstOrNull { it.name == n } }.toSet()
+
 const val DEFAULT_GOAL = 8000
 const val GOAL_STEP = 500
 val GOAL_RANGE = 1000..50000
@@ -33,6 +49,11 @@ class Prefs(context: Context) {
     var reminderMinute: Int
         get() = p.getInt("reminder.minute", REMINDER_DEFAULT).takeIf { it in REMINDER_RANGE } ?: REMINDER_DEFAULT
         set(v) = p.edit().putInt("reminder.minute", v.coerceIn(REMINDER_RANGE)).apply()
+
+    /** Cards hidden from the day screen (Settings → Today screen). */
+    var hidden: Set<Card>
+        get() = parseHidden(p.getStringSet("hidden.cards", null))
+        set(v) = p.edit().putStringSet("hidden.cards", v.map { it.name }.toSet()).apply()
 
     /** The day the "goal reached" buzz last played, so it plays once a day. */
     var celebrated: String?

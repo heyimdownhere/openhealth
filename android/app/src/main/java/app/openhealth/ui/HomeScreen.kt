@@ -5,6 +5,9 @@ package app.openhealth.ui
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import app.openhealth.data.Card
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -203,38 +206,42 @@ private fun ColumnScope.DayContent(
     StepsCard(d, s.goal)
     Sources(d, actions)
     // Same height for all three tiles, whichever has the extra line.
-    Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (s.shows(Card.ACTIVITY)) Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", null, Modifier.weight(1f))
         Tile("ACTIVE CAL", d.activeKcal?.let { fmtInt(Math.round(it)) } ?: "–", "kcal",
             d.totalKcal?.let { "${fmtInt(Math.round(it))} total" }, Modifier.weight(1f))
         Tile("WORKOUTS", fmtMinutes(d.workoutMinutes ?: 0), null, null, Modifier.weight(1f))
     }
-    v.vitals.sleep?.let { SleepCard(it) }
-    v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
-    if (v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
-    if (isToday) state.hrv?.let { HrvCard(it) }
+    if (s.shows(Card.SLEEP)) v.vitals.sleep?.let { SleepCard(it) }
+    if (s.shows(Card.HEART)) v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
+    if (s.shows(Card.HEART) && v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
+    if (isToday && s.shows(Card.HRV)) state.hrv?.let { HrvCard(it) }
     // Log water and food today; other days show what was logged, if anything.
-    if (isToday || v.intake?.isEmpty == false) IntakeCard(v.intake, isToday, s.miles, actions)
-    if (isToday) {
+    if (s.shows(Card.INTAKE) && (isToday || v.intake?.isEmpty == false)) IntakeCard(v.intake, isToday, s.miles, actions)
+    if (isToday && s.shows(Card.WEIGHT)) {
         var editProfile by remember { mutableStateOf(false) }
         val b = state.body
         if (b != null) WeightCard(b, state.height, s.miles) { editProfile = true }
         else ProfilePrompt { editProfile = true }
         if (editProfile) ProfileSheet(state, actions) { editProfile = false }
     }
-    if (state.watchMissing) WatchCard(actions)
-    if (isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
+    // Watch prompts only matter if some watch card is still shown.
+    val watchCards = s.shows(Card.SLEEP) || s.shows(Card.HEART) || s.shows(Card.HRV)
+    if (watchCards && state.watchMissing) WatchCard(actions)
+    if (watchCards && isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
         Text("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.",
             color = LocalPal.current.dim, fontSize = 13.sp)
-    Segmented(listOf(false to "Week", true to "Month"), month, setMonth)
-    if (month) {
-        Month(state.history, s.goal, d.date, go)
-    } else {
-        val week = weekEnding(state.history, d.date)
-        Week(week, s.goal, d.date, go)
-        WeekSummary(state.history, week, s.goal)
+    if (s.shows(Card.CHART)) {
+        Segmented(listOf(false to "Week", true to "Month"), month, setMonth)
+        if (month) {
+            Month(state.history, s.goal, d.date, go)
+        } else {
+            val week = weekEnding(state.history, d.date)
+            Week(week, s.goal, d.date, go)
+            WeekSummary(state.history, week, s.goal)
+        }
     }
-    Workouts(v.workouts, s, actions)
+    if (s.shows(Card.WORKOUTS)) Workouts(v.workouts, s, actions)
     Spacer(Modifier.height(72.dp)) // room for "Back to today"
 }
 
@@ -471,6 +478,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
                     enabled = s.goal + GOAL_STEP <= GOAL_RANGE.last, fontSize = 24.sp, label = "Raise goal")
             }
             ReminderSettings(state, actions)
+            CardSettings(state, actions)
             Label("YOU")
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(pal.panel).clickable(role = Role.Button) { editProfile = true }
                 .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -501,6 +509,36 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
             }
             Text("OpenHealth reads from Health Connect and only saves the height, weight, water and food you enter. It has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
                 color = pal.dim, fontSize = 13.sp)
+        }
+    }
+}
+
+/** Settings → Today screen: a switch per card. Steps always stay. */
+@Composable
+private fun CardSettings(state: AppState, actions: Actions) {
+    val s = state.settings
+    val pal = LocalPal.current
+    Label("TODAY SCREEN")
+    Text("Choose which cards to show. Steps are always shown. Hidden cards keep their data; turn them back on any time.",
+        color = pal.dim, fontSize = 13.sp)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(pal.panel)) {
+        Card.entries.forEach { c ->
+            val on = s.shows(c)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .toggleable(value = on, role = Role.Switch) { actions.setCardShown(c, it) }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(c.label, Modifier.weight(1f), fontSize = 16.sp)
+                androidx.compose.material3.Switch(
+                    checked = on, onCheckedChange = null,
+                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                        checkedThumbColor = pal.onAccent, checkedTrackColor = pal.accent,
+                        uncheckedThumbColor = pal.dim, uncheckedTrackColor = pal.panel2, uncheckedBorderColor = pal.line,
+                    ),
+                )
+            }
         }
     }
 }

@@ -48,7 +48,11 @@ sealed interface Access {
 data class Settings(
     val goal: Int, val miles: Boolean, val theme: ThemeChoice,
     val reminderOn: Boolean = false, val reminderMinute: Int = app.openhealth.data.REMINDER_DEFAULT,
-)
+    /** Cards the user hid from the day screen. */
+    val hidden: Set<app.openhealth.data.Card> = emptySet(),
+) {
+    fun shows(c: app.openhealth.data.Card) = c !in hidden
+}
 
 /** Everything the screen shows; the activity owns it, the UI only reads it. */
 class AppState {
@@ -136,7 +140,7 @@ class MainActivity : ComponentActivity() {
         state.notifyAllowed = Reminder.allowed(this)
     }
 
-    private fun readSettings() = Settings(prefs.goal, prefs.miles, prefs.theme, prefs.reminderOn, prefs.reminderMinute)
+    private fun readSettings() = Settings(prefs.goal, prefs.miles, prefs.theme, prefs.reminderOn, prefs.reminderMinute, prefs.hidden)
 
     /**
      * Change today's water or food log: [op] saves or deletes in Health Connect and returns how
@@ -229,6 +233,11 @@ class MainActivity : ComponentActivity() {
                         Reminder.schedule(this@MainActivity)
                         if (on && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                             askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    override fun setCardShown(card: app.openhealth.data.Card, shown: Boolean) {
+                        prefs.hidden = if (shown) prefs.hidden - card else prefs.hidden + card
+                        log.add("card.set", "card" to card.name, "shown" to shown)
+                        state.settings = readSettings()
                     }
                     override fun openNotificationSettings() {
                         val i = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -350,6 +359,8 @@ interface Actions {
     fun setReminder(on: Boolean, minute: Int)
     /** Android's notification settings for OpenHealth. */
     fun openNotificationSettings()
+    /** Show or hide a card on the day screen. */
+    fun setCardShown(card: app.openhealth.data.Card, shown: Boolean)
     fun exportCsv()
     fun logText(): String
     fun clearLog()
