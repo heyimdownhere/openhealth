@@ -223,7 +223,7 @@ private fun ColumnScope.DayContent(
         var editProfile by remember { mutableStateOf(false) }
         val b = state.body
         if (b != null) WeightCard(b, state.height, s.miles) { editProfile = true }
-        else ProfilePrompt { editProfile = true }
+        else if (state.bodyKnown) ProfilePrompt { editProfile = true }
         if (editProfile) ProfileSheet(state, actions) { editProfile = false }
     }
     // Watch prompts only matter if some watch card is still shown.
@@ -232,7 +232,7 @@ private fun ColumnScope.DayContent(
     if (watchCards && isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
         Text("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.",
             color = LocalPal.current.dim, fontSize = 13.sp)
-    if (s.shows(Card.CHART)) {
+    if (s.shows(Card.CHART) && state.history.isNotEmpty()) { // the year's steps arrive just after today's
         Segmented(listOf(false to "Week", true to "Month"), month, setMonth)
         if (month) {
             Month(state.history, s.goal, d.date, go)

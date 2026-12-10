@@ -31,6 +31,10 @@ import app.openhealth.data.WorkoutStats
 import app.openhealth.ui.AppTheme
 import app.openhealth.ui.HomeScreen
 import app.openhealth.ui.palFor
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -71,6 +75,8 @@ class AppState {
     var watchMissing by mutableStateOf(false)
     /** Latest weight and body fat, when shared. */
     var body by mutableStateOf<app.openhealth.data.Body?>(null)
+    /** Weight has been read once (until then neither the card nor the "add" prompt shows). */
+    var bodyKnown by mutableStateOf(false)
     /** Latest height from Health Connect (any app, or typed in here). */
     var height by mutableStateOf<app.openhealth.data.Height?>(null)
     /** Heart rate variability trend, when a watch app shares it. */
@@ -104,14 +110,14 @@ class MainActivity : ComponentActivity() {
         val p = pendingWrite; pendingWrite = null
         log.add("hc.writeaccess", "granted" to got.size)
         if (p != null) lifecycleScope.launch {
-            if (runCatching { repo.granted() }.getOrDefault(emptySet()).containsAll(p.first)) p.second()
+            if (checkGranted().containsAll(p.first)) p.second()
             else toast("Health Connect didn't allow saving")
         }
     }
 
     /** Run [save] now if Health Connect allows [need], else ask (for [ask]) first and run it once allowed. */
     private suspend fun withWrite(need: Set<String>, ask: Set<String>, save: suspend () -> Unit) {
-        if (runCatching { repo.granted() }.getOrDefault(emptySet()).containsAll(need)) save()
+        if (checkGranted().containsAll(need)) save()
         else { pendingWrite = need to save; askWrite.launch(ask + need) }
     }
 
@@ -260,62 +266,73 @@ class MainActivity : ComponentActivity() {
 
     private fun reload() { lifecycleScope.launch { load() } }
 
+    /** Health Connect permissions granted at the last check, passed to every read. */
+    private var granted: Set<String> = emptySet()
+
+    /** The current grants (kept for later reads); empty if they can't be read. */
+    private suspend fun checkGranted(): Set<String> =
+        runCatching { repo.granted() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrDefault(emptySet()).also { if (it.isNotEmpty()) granted = it }
+
+    /** Run an optional read; a failure is logged (its kind only, never a value). */
+    private suspend fun <T> optional(event: String, read: suspend () -> T): Result<T> = runCatching { read() }
+        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add(event, "kind" to it.javaClass.simpleName) }
+
     private suspend fun load() {
         if (state.refreshing) return
         state.refreshing = true
         try {
             state.samsungInstalled = packageManager.getLaunchIntentForPackage(SAMSUNG) != null
             state.notifyAllowed = Reminder.allowed(this)
-            state.access = when {
-                !repo.available -> Access.Unavailable
-                !runCatching { repo.hasAccess() }.getOrDefault(false) -> Access.Needed
-                else -> runCatching {
-                    val granted = repo.granted()
-                    state.watchMissing = !granted.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
-                    state.body = runCatching { repo.body(granted) }
-                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.bodyerror", "kind" to it.javaClass.simpleName) }
-                        .getOrNull()
-                    state.height = runCatching { repo.height(granted) }
-                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.heighterror", "kind" to it.javaClass.simpleName) }
-                        .getOrNull()
-                    state.hrv = runCatching { repo.hrv(granted) }
-                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.hrverror", "kind" to it.javaClass.simpleName) }
-                        .getOrNull()
-                    log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null), "hrv" to (state.hrv != null))
+            if (!repo.available) { state.access = Access.Unavailable; return }
+            val g = checkGranted()
+            if (!HealthRepo.hasAccess(g)) { state.access = Access.Needed; return }
+            state.watchMissing = !g.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
+            // Show the day screen at once; today is read first, then the rest side by side.
+            state.access = Access.Ready
+            // Refresh today in place; other cached days are read again when next shown
+            // (the page on screen follows from updatedAt), keeping the old page until then.
+            stale.markAll(state.days.keys)
+            refreshDay(LocalDate.now())
+            state.updatedAt = Instant.now()
+            coroutineScope {
+                launch {
                     val t0 = System.currentTimeMillis()
-                    state.history = repo.history(HISTORY_DAYS)
+                    optional("hc.historyerror") { repo.history(HISTORY_DAYS) }.onSuccess { state.history = it }
                     log.add("hc.history", "ms" to System.currentTimeMillis() - t0)
-                    // Refresh today in place; other cached days are read again when next shown
-                    // (the page on screen follows from updatedAt), keeping the old page until then.
-                    stale.markAll(state.days.keys)
-                    refreshDay(LocalDate.now())
-                    state.updatedAt = Instant.now()
-                    Access.Ready
-                }.onSuccess { log.add("hc.load", "days" to state.days.size) }
-                    .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.error", "kind" to it.javaClass.simpleName); Access.Failed(it.message ?: "Couldn't read Health Connect") }
+                }
+                launch { optional("hc.bodyerror") { repo.body(g) }.onSuccess { state.body = it }; state.bodyKnown = true }
+                launch { optional("hc.heighterror") { repo.height(g) }.onSuccess { state.height = it } }
+                launch { optional("hc.hrverror") { repo.hrv(g) }.onSuccess { state.hrv = it } }
             }
+            log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null), "hrv" to (state.hrv != null))
+            log.add("hc.load", "days" to state.days.size)
         } finally {
             state.refreshing = false
         }
     }
 
-    private val inFlight = mutableSetOf<LocalDate>()
+    /** Day reads under way; a second caller waits for the same read. */
+    private val inFlight = mutableMapOf<LocalDate, Deferred<Unit>>()
 
     /** Read a day that isn't cached yet or went stale; a stale page stays shown until the new one is in. */
     private suspend fun loadDay(date: LocalDate) {
-        if (!stale.needsRead(date, state.days.containsKey(date)) || !inFlight.add(date)) return
-        try { load1(date) } finally { inFlight.remove(date) }
+        if (stale.needsRead(date, state.days.containsKey(date))) read(date)
     }
 
     /** Read a day again, keeping the shown page until the new one is in. */
-    private suspend fun refreshDay(date: LocalDate) {
-        if (!inFlight.add(date)) return
-        try { load1(date) } finally { inFlight.remove(date) }
+    private suspend fun refreshDay(date: LocalDate) = read(date)
+
+    private suspend fun read(date: LocalDate) {
+        // In the activity's scope, so a page swiped away still finishes (and caches) its read.
+        inFlight.getOrPut(date) {
+            lifecycleScope.async(start = CoroutineStart.LAZY) { try { load1(date) } finally { inFlight.remove(date) } }
+        }.await()
     }
 
     private suspend fun load1(date: LocalDate) {
         val t0 = System.currentTimeMillis()
-        runCatching { repo.day(date) }
+        runCatching { repo.day(date, granted) }
             .also { r -> r.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it } }
             .also { log.add("hc.day", "ms" to System.currentTimeMillis() - t0, "vitalsMs" to repo.lastVitalsMs) }
             .onSuccess { v ->

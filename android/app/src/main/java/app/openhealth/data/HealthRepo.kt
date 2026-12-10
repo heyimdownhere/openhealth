@@ -40,6 +40,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.Period
 import java.time.ZoneId
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 class HealthRepo(private val ctx: Context) {
     private val client by lazy { HealthConnectClient.getOrCreate(ctx) }
@@ -109,6 +112,9 @@ class HealthRepo(private val ctx: Context) {
             "Water" to HydrationRecord::class,
             "Food" to NutritionRecord::class,
         )
+
+        /** Whether [granted] lets the app work at all. */
+        fun hasAccess(granted: Set<String>): Boolean = granted.containsAll(CORE)
     }
 
     private fun feature(f: Int) = runCatching {
@@ -137,14 +143,13 @@ class HealthRepo(private val ctx: Context) {
 
     suspend fun granted(): Set<String> = client.permissionController.getGrantedPermissions()
 
-    suspend fun hasAccess(): Boolean = granted().containsAll(CORE)
-
     /** Heart rate, last night's sleep and blood oxygen for [date]; parts not allowed or empty are null. */
-    suspend fun vitals(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Vitals {
+    suspend fun vitals(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Vitals = coroutineScope {
         val range = range(date, zone)
         fun ok(r: kotlin.reflect.KClass<out androidx.health.connect.client.records.Record>) =
             HealthPermission.getReadPermission(r) in granted
-        val heart = if (!ok(HeartRateRecord::class)) null else runCatching {
+        // Heart rate, sleep and blood oxygen are independent: read them side by side.
+        val heart = async { if (!ok(HeartRateRecord::class)) null else runCatching {
             val a = client.aggregate(AggregateRequest(setOf(HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX, HeartRateRecord.BPM_AVG), range))
             val min = a[HeartRateRecord.BPM_MIN] ?: return@runCatching null
             val start = date.atStartOfDay(zone).toInstant()
@@ -159,8 +164,8 @@ class HealthRepo(private val ctx: Context) {
             val resting = if (!ok(RestingHeartRateRecord::class)) null else
                 client.aggregate(AggregateRequest(setOf(RestingHeartRateRecord.BPM_AVG), range))[RestingHeartRateRecord.BPM_AVG]
             HeartDay(resting, min, a[HeartRateRecord.BPM_MAX], a[HeartRateRecord.BPM_AVG], hours.toList())
-        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull()
-        val sleep = if (!ok(SleepSessionRecord::class)) null else runCatching {
+        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull() }
+        val sleep = async { if (!ok(SleepSessionRecord::class)) null else runCatching {
             // The night that ended on this day: sessions from the evening before, ending today.
             val from = date.minusDays(1).atTime(12, 0).atZone(zone).toInstant()
             val dayStart = date.atStartOfDay(zone).toInstant()
@@ -173,12 +178,12 @@ class HealthRepo(private val ctx: Context) {
                         r.stages.map { StageSpan(it.stage, Duration.between(it.startTime, it.endTime).seconds) })
                     Sleep(r.startTime, r.endTime, asleep, stages, r.metadata.dataOrigin.packageName)
                 }
-        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull()
-        val spo2 = if (!ok(OxygenSaturationRecord::class)) null else runCatching {
+        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull() }
+        val spo2 = async { if (!ok(OxygenSaturationRecord::class)) null else runCatching {
             client.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, range)).records
                 .map { it.percentage.value }.takeIf { it.isNotEmpty() }?.average()
-        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull()
-        return Vitals(heart, sleep, spo2)
+        }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull() }
+        Vitals(heart.await(), sleep.await(), spo2.await())
     }
 
     private fun range(date: LocalDate, zone: ZoneId): TimeRangeFilter {
@@ -187,35 +192,45 @@ class HealthRepo(private val ctx: Context) {
         return TimeRangeFilter.between(start, maxOf(start, end))
     }
 
-    suspend fun day(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): DayView {
-        val granted = granted()
+    /**
+     * Everything one day page shows. [granted] is the permission set the caller already has.
+     * The totals, workouts, watch data and water / food are independent: read side by side.
+     */
+    suspend fun day(date: LocalDate, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): DayView = coroutineScope {
         val range = range(date, zone)
-        val r = client.aggregate(AggregateRequest(
-            setOf(StepsRecord.COUNT_TOTAL, DistanceRecord.DISTANCE_TOTAL, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
-                TotalCaloriesBurnedRecord.ENERGY_TOTAL, ExerciseSessionRecord.EXERCISE_DURATION_TOTAL),
-            range,
-        ))
-        // Which apps wrote steps that day, and how many each counted on its own.
-        val sources = r.dataOrigins.map { o ->
-            val n = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range, setOf(DataOrigin(o.packageName))))
-            SourceSteps(o.packageName, n[StepsRecord.COUNT_TOTAL] ?: 0)
-        }.filter { it.steps > 0 }.sortedByDescending { it.steps }
-        val day = DayData(
-            date = date,
-            steps = r[StepsRecord.COUNT_TOTAL] ?: 0,
-            meters = r[DistanceRecord.DISTANCE_TOTAL]?.inMeters,
-            activeKcal = r[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories,
-            totalKcal = r[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories,
-            workoutMinutes = r[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.toMinutes(),
-            sources = sources,
-        )
-        val workouts = client.readRecords(ReadRecordsRequest(ExerciseSessionRecord::class, range, ascendingOrder = false, pageSize = 50))
-            .records.map { Workout(it.startTime, it.endTime, it.exerciseType, it.title, it.metadata.dataOrigin.packageName) }
-        val t = System.currentTimeMillis()
-        val v = vitals(date, granted, zone)
-        lastVitalsMs = System.currentTimeMillis() - t
-        val intake = runCatching { intake(date, granted, zone) }.getOrNull()
-        return DayView(day, workouts, v, intake)
+        val day = async {
+            val r = client.aggregate(AggregateRequest(
+                setOf(StepsRecord.COUNT_TOTAL, DistanceRecord.DISTANCE_TOTAL, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                    TotalCaloriesBurnedRecord.ENERGY_TOTAL, ExerciseSessionRecord.EXERCISE_DURATION_TOTAL),
+                range,
+            ))
+            // Which apps wrote steps that day, and how many each counted on its own.
+            val sources = r.dataOrigins.map { o ->
+                async {
+                    val n = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range, setOf(DataOrigin(o.packageName))))
+                    SourceSteps(o.packageName, n[StepsRecord.COUNT_TOTAL] ?: 0)
+                }
+            }.awaitAll().filter { it.steps > 0 }.sortedByDescending { it.steps }
+            DayData(
+                date = date,
+                steps = r[StepsRecord.COUNT_TOTAL] ?: 0,
+                meters = r[DistanceRecord.DISTANCE_TOTAL]?.inMeters,
+                activeKcal = r[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories,
+                totalKcal = r[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories,
+                workoutMinutes = r[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.toMinutes(),
+                sources = sources,
+            )
+        }
+        val workouts = async {
+            client.readRecords(ReadRecordsRequest(ExerciseSessionRecord::class, range, ascendingOrder = false, pageSize = 50))
+                .records.map { Workout(it.startTime, it.endTime, it.exerciseType, it.title, it.metadata.dataOrigin.packageName) }
+        }
+        val vitals = async {
+            val t = System.currentTimeMillis()
+            vitals(date, granted, zone).also { lastVitalsMs = System.currentTimeMillis() - t }
+        }
+        val intake = async { runCatching { intake(date, granted, zone) }.getOrNull() }
+        DayView(day.await(), workouts.await(), vitals.await(), intake.await())
     }
 
     /** De-duplicated steps per day for the last [days] days, today last. One query. */
