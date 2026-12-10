@@ -212,6 +212,7 @@ private fun ColumnScope.DayContent(
     v.vitals.sleep?.let { SleepCard(it) }
     v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
     if (v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
+    if (isToday) state.hrv?.let { HrvCard(it) }
     // Log water and food today; other days show what was logged, if anything.
     if (isToday || v.intake?.isEmpty == false) IntakeCard(v.intake, isToday, s.miles, actions)
     if (isToday) {
@@ -610,6 +611,46 @@ private fun HeartCard(h: app.openhealth.data.HeartDay, spo2: Double?) {
     }
 }
 
+/** Heart rate variability: the latest day against your own 30-day usual, and the daily line. */
+@Composable
+private fun HrvCard(h: app.openhealth.data.Hrv) {
+    val pal = LocalPal.current
+    val today = LocalDate.now()
+    val usual = h.usual
+    val day = when (h.latest.date) {
+        today -> "today"
+        today.minusDays(1) -> "yesterday"
+        else -> h.latest.date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+    }
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("HEART RATE VARIABILITY")
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.semantics(mergeDescendants = true) {}) {
+            Stat("${Math.round(h.latest.ms)} ms", "average $day")
+            usual?.let { Stat("${Math.round(it)} ms", "your usual (30 days)") }
+        }
+        if (usual != null) {
+            val level = app.openhealth.data.hrvLevel(h.latest.ms, usual)
+            Text(app.openhealth.data.hrvText(level), fontSize = 14.sp,
+                color = if (level == app.openhealth.data.HrvLevel.BELOW) pal.warn else pal.text)
+        } else Text("Your usual shows after a few more days of readings.", color = pal.dim, fontSize = 13.sp)
+        if (h.days.size >= 2) {
+            val lo = h.days.minOf { it.ms }; val hi = h.days.maxOf { it.ms }
+            val span = (hi - lo).coerceAtLeast(5.0)
+            val first = h.days.first().date; val n = java.time.temporal.ChronoUnit.DAYS.between(first, h.latest.date).coerceAtLeast(1)
+            Canvas(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = "Daily heart rate variability, last 30 days" }) {
+                fun y(v: Double) = size.height * (1f - ((v - lo) / span).toFloat()) * 0.9f + size.height * 0.05f
+                if (usual != null) drawLine(pal.text.copy(alpha = 0.4f), Offset(0f, y(usual)), Offset(size.width, y(usual)), strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())))
+                val pts = h.days.map { Offset(size.width * java.time.temporal.ChronoUnit.DAYS.between(first, it.date) / n.toFloat(), y(it.ms)) }
+                pts.zipWithNext { a, c -> drawLine(pal.accent, a, c, strokeWidth = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round) }
+                drawCircle(pal.accent, 3.5.dp.toPx(), pts.last())
+            }
+        }
+        Text("Daily average from ${h.source}, last 30 days. Higher than your usual tends to mean rested, lower can mean strain. A trend, not a diagnosis.",
+            color = pal.dim, fontSize = 12.sp)
+    }
+}
+
 @Composable
 private fun Stat(value: String, label: String) {
     Column {
@@ -755,7 +796,7 @@ private fun DataCheckSheet(actions: Actions, onDismiss: () -> Unit) {
                         PadButton("Open Samsung Health", actions::openSamsung, Modifier.fillMaxWidth())
                     }
                     if (l.any { !it.allowed }) PadButton("Allow the rest", actions::connect, Modifier.fillMaxWidth())
-                    Text("Resting heart rate is often empty: Samsung Health doesn't share it, so the heart card shows the day's range instead.",
+                    Text("Resting heart rate and heart rate variability are often empty: Samsung Health doesn't share them. The heart card then shows the day's range, and the variability card appears only if another app shares it.",
                         color = pal.dim, fontSize = 13.sp)
                 }
             }

@@ -69,6 +69,8 @@ class AppState {
     var body by mutableStateOf<app.openhealth.data.Body?>(null)
     /** Latest height from Health Connect (any app, or typed in here). */
     var height by mutableStateOf<app.openhealth.data.Height?>(null)
+    /** Heart rate variability trend, when a watch app shares it. */
+    var hrv by mutableStateOf<app.openhealth.data.Hrv?>(null)
     /** Notifications are allowed (else the reminder can't show). */
     var notifyAllowed by mutableStateOf(true)
 }
@@ -265,7 +267,10 @@ class MainActivity : ComponentActivity() {
                     state.height = runCatching { repo.height(granted) }
                         .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.heighterror", "kind" to it.javaClass.simpleName) }
                         .getOrNull()
-                    log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null))
+                    state.hrv = runCatching { repo.hrv(granted) }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; log.add("hc.hrverror", "kind" to it.javaClass.simpleName) }
+                        .getOrNull()
+                    log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null), "hrv" to (state.hrv != null))
                     val t0 = System.currentTimeMillis()
                     state.history = repo.history(HISTORY_DAYS)
                     log.add("hc.history", "ms" to System.currentTimeMillis() - t0)

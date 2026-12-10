@@ -19,6 +19,7 @@ import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.records.HydrationRecord
+import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Volume
@@ -64,6 +65,9 @@ class HealthRepo(private val ctx: Context) {
             HealthPermission.getReadPermission(OxygenSaturationRecord::class),
         )
 
+        /** Heart rate variability from a watch, for the stress / recovery trend: optional. */
+        val HRV: Set<String> = setOf(HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class))
+
         /** Weight and body fat (Samsung Health writes the watch's body composition readings): optional. */
         val BODY: Set<String> = setOf(
             HealthPermission.getReadPermission(WeightRecord::class),
@@ -98,6 +102,7 @@ class HealthRepo(private val ctx: Context) {
             "Resting heart rate" to RestingHeartRateRecord::class,
             "Sleep" to SleepSessionRecord::class,
             "Blood oxygen" to OxygenSaturationRecord::class,
+            "Heart rate variability" to HeartRateVariabilityRmssdRecord::class,
             "Weight" to WeightRecord::class,
             "Body fat" to BodyFatRecord::class,
             "Height" to HeightRecord::class,
@@ -118,6 +123,7 @@ class HealthRepo(private val ctx: Context) {
     fun permissions(): Set<String> = buildSet {
         addAll(CORE)
         addAll(WATCH)
+        addAll(HRV)
         addAll(BODY)
         addAll(PROFILE)
         addAll(LOG)
@@ -260,6 +266,23 @@ class HealthRepo(private val ctx: Context) {
             fat?.percentage?.value, fat?.time)
     }
 
+    /** Daily HRV averages for the last 30 days; null when not allowed or none. */
+    suspend fun hrv(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): Hrv? {
+        if (HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class) !in granted) return null
+        val now = Instant.now()
+        val range = TimeRangeFilter.between(now.minus(Duration.ofDays(30)), now)
+        val records = mutableListOf<HeartRateVariabilityRmssdRecord>()
+        var token: String? = null
+        do { // a watch can save a reading every few minutes: read every page (bounded)
+            val page = client.readRecords(ReadRecordsRequest(HeartRateVariabilityRmssdRecord::class, range, pageSize = 5000, pageToken = token))
+            records += page.records
+            token = page.pageToken
+        } while (token != null && records.size < 50_000)
+        val newest = records.maxByOrNull { it.time } ?: return null
+        val days = dailyHrv(records.map { HrvPoint(it.time, it.heartRateVariabilityMillis) }, zone)
+        return Hrv(days, newest.metadata.dataOrigin.packageName)
+    }
+
     /** For each type: is it allowed, and the newest record in the last 30 days with the app that wrote it. */
     suspend fun inventory(): List<TypeStatus> {
         val granted = granted()
@@ -285,6 +308,7 @@ class HealthRepo(private val ctx: Context) {
         is SleepSessionRecord -> r.endTime
         is RestingHeartRateRecord -> r.time
         is OxygenSaturationRecord -> r.time
+        is HeartRateVariabilityRmssdRecord -> r.time
         is WeightRecord -> r.time
         is BodyFatRecord -> r.time
         is HeightRecord -> r.time
