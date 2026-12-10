@@ -106,6 +106,12 @@ kotlin {
     }
 }
 
+// java.time values and the app's read-only lists count as stable, so screens skip
+// recomposing when a refresh brings equal data.
+composeCompiler {
+    stabilityConfigurationFiles.add(project.layout.projectDirectory.file("compose-stability.conf"))
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.11.01")
     implementation(composeBom)

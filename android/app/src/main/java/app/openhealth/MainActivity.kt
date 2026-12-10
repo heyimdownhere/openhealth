@@ -67,7 +67,8 @@ data class Settings(
     fun shows(c: app.openhealth.data.Card) = c !in hidden
 }
 
-/** Everything the screen shows; the activity owns it, the UI only reads it. */
+/** Everything the screen shows; the activity owns it, the UI only reads it. All of it is snapshot state. */
+@androidx.compose.runtime.Stable
 class AppState {
     var access by mutableStateOf<Access>(Access.Loading)
     var settings by mutableStateOf(Settings(0, true, ThemeChoice.AUTO))

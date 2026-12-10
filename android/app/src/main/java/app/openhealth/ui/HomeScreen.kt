@@ -128,6 +128,20 @@ private fun NotReady(access: Access, actions: Actions) {
     }
 }
 
+/** The day's header with "Updated x min ago" (for today): its 30-second tick recomposes only this. */
+@Composable
+private fun DayHeader(title: String, date: LocalDate, updatedAt: Instant?, onPrev: (() -> Unit)?, onNext: (() -> Unit)?, onSettings: () -> Unit) {
+    val now by produceState(Instant.now(), updatedAt) {
+        value = Instant.now()
+        if (updatedAt != null) while (true) { delay(30_000); value = Instant.now() }
+    }
+    val subtitle = buildString {
+        append(date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)))
+        updatedAt?.let { append(" · Updated ${fmtAgo(Duration.between(it, now).seconds)}") }
+    }
+    Header(title, subtitle, onPrev, onNext, onSettings)
+}
+
 @Composable
 private fun Header(title: String, subtitle: String, onPrev: (() -> Unit)?, onNext: (() -> Unit)?, onSettings: () -> Unit) {
     val pal = LocalPal.current
@@ -165,17 +179,12 @@ private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
         actions.loadDay(date.minusDays(1))
     }
     var month by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    val now by produceState(Instant.now()) { while (true) { value = Instant.now(); delay(30_000) } }
     val title = when (selected) {
         today -> "Today"
         today.minusDays(1) -> "Yesterday"
         else -> selected.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
     }
-    val subtitle = buildString {
-        append(selected.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)))
-        if (selected == today) state.updatedAt?.let { append(" · Updated ${fmtAgo(Duration.between(it, now).seconds)}") }
-    }
-    Header(title, subtitle,
+    DayHeader(title, selected, if (selected == today) state.updatedAt else null,
         onPrev = if (pager.currentPage > 0) ({ go(selected.minusDays(1)) }) else null,
         onNext = if (selected != today) ({ go(selected.plusDays(1)) }) else null,
         onSettings = onSettings)
