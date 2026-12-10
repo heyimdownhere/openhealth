@@ -40,6 +40,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -154,6 +156,14 @@ private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
         scope.launch { pager.animateScrollToPage(page) }
     }
     val selected = dateOf(pager.currentPage)
+    // Once the day the pager settled on is in, read the day before it too, so swiping back is instant.
+    LaunchedEffect(pager.settledPage) {
+        val page = pager.settledPage
+        if (page == 0) return@LaunchedEffect
+        val date = dateOf(page)
+        snapshotFlow { state.days[date] != null }.first { it }
+        actions.loadDay(date.minusDays(1))
+    }
     var month by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val now by produceState(Instant.now()) { while (true) { value = Instant.now(); delay(30_000) } }
     val title = when (selected) {
