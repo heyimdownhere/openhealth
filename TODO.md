@@ -47,7 +47,7 @@ removes overlaps between sources by its priority list.
 ## 3. More Samsung Health features (pick by value)
 - [x] Weight and body fat, read from Health Connect (Samsung Health shares the watch's BIA readings there): latest, 30-day change, 90-day line on Today; units setting is now mi · lb / km · kg
 - [x] 0.3.0: height and weight entry (Settings → You, or the Today card), saved to Health Connect as entered by hand so OpenPad and Samsung Health can use them; BMI on the weight card
-- [ ] OpenPad: use the weight from Health Connect for walk calories (the treadmill's own kcal assumes a default weight)
+- [x] OpenPad: use the weight from Health Connect for walk calories (the treadmill's own kcal assumes a default weight). Done in OpenPad 0.4.0 (2026-12-08): calories from HC weight, written back as active calories
 - [x] Water and food log (simple, manual): Today → Water & food card: a glass per tap ("−" takes back the last), food with optional calories and meal; saved to Health Connect as entered by hand (other apps' entries shown too, only OpenHealth's own can be deleted)
 - [x] Stress / HRV trend (only from data the watch provides): Today → Heart rate variability card (latest day vs your 30-day usual, daily line), shown only when an app shares HRV. Samsung Health doesn't list HRV among its Health Connect writes, so this stays empty until a watch app (our own, later) writes it
 - [x] Goals and gentle reminders (local notifications only): Settings → Evening reminder, off by default; one notification at the chosen time only when the step goal isn't reached (with "about N minutes of walking"), set again after a restart
