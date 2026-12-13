@@ -5,7 +5,7 @@ Health without the cloud sync, accounts, ads, "AI coaching" or data sharing.
 Sister project to [OpenPad](https://github.com/heyimdownhere/openpad) (the
 WalkingPad controller), and shares its rules.
 
-**Status:** phase 1 in progress: a day view from Health Connect (steps from every source counted once, sources, distance, calories, workouts, 7-day chart, streak) a steps widget, an optional evening reminder when the step goal isn't reached (a local notification), height and weight entry, and a water and food log (what you type in is the only data OpenHealth saves to Health Connect). Design rules: the private `design` repo. See [TODO.md](TODO.md).
+**Status:** phase 1 done, waiting on a phone check of the new step counting: a day view from Health Connect (steps from every source counted once, sources, distance, calories, workouts, 7-day chart, month view, streak), watch data when Health Connect has it (heart rate, sleep, blood oxygen, HRV), weight and body fat, a steps widget, an optional evening reminder when the step goal isn't reached (a local notification), height and weight entry, a water and food log, CSV export, and opt-in phone step counting (off by default). OpenHealth saves to Health Connect only what you type in, plus your phone's steps if you turn that on. Design rules: the private `design` repo. See [TODO.md](TODO.md).
 
 Build and install: `android/install.sh debug` (separate "OpenHealth Debug" app), `android/install.sh test` for unit tests.
 

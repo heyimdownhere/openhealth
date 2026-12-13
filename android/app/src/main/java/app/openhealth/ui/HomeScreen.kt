@@ -118,7 +118,7 @@ private fun NotReady(access: Access, actions: Actions) {
         Access.Unavailable -> Hint("Health Connect isn't available on this phone. On Android 13, install Health Connect from the Play Store.")
         Access.Needed -> {
             Text("Connect to Health Connect", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Hint("OpenHealth reads your steps, distance, calories and workouts from Health Connect, where Samsung Health (phone and Galaxy Watch) and OpenPad save them. It saves only what you type in (height, weight, water and food), and nothing leaves this phone.")
+            Hint("OpenHealth reads your steps, distance, calories and workouts from Health Connect, where Samsung Health (phone and Galaxy Watch) and OpenPad save them. It saves only what you type in (height, weight, water and food), plus your phone's own steps if you turn that on in Settings, and nothing leaves this phone.")
             PadButton("Allow access", actions::connect, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent, height = 56.dp)
         }
         is Access.Failed -> {
