@@ -50,6 +50,25 @@ class Prefs(context: Context) {
         get() = p.getInt("reminder.minute", REMINDER_DEFAULT).takeIf { it in REMINDER_RANGE } ?: REMINDER_DEFAULT
         set(v) = p.edit().putInt("reminder.minute", v.coerceIn(REMINDER_RANGE)).apply()
 
+    /** Own phone step counting (off until turned on; for when Samsung Health doesn't count phone steps). */
+    var phoneStepsOn: Boolean
+        get() = p.getBoolean("phonesteps.on", false)
+        set(v) = p.edit().putBoolean("phonesteps.on", v).apply()
+
+    /** The last step counter reading, or null before the first one. */
+    var counter: CounterState?
+        get() = if (!p.contains("phonesteps.at")) null else
+            CounterState(p.getInt("phonesteps.boot", -1), p.getLong("phonesteps.counter", 0), p.getLong("phonesteps.at", 0))
+        set(v) = p.edit().apply {
+            if (v == null) remove("phonesteps.boot").remove("phonesteps.counter").remove("phonesteps.at")
+            else putInt("phonesteps.boot", v.boot).putLong("phonesteps.counter", v.counter).putLong("phonesteps.at", v.at)
+        }.apply()
+
+    /** How the last step counter reading went: null = fine. */
+    var phoneStepsProblem: PhoneStepsProblem?
+        get() = p.getString("phonesteps.problem", null)?.let { n -> PhoneStepsProblem.entries.firstOrNull { it.name == n } }
+        set(v) = p.edit().putString("phonesteps.problem", v?.name).apply()
+
     /** Cards hidden from the day screen (Settings → Today screen). */
     var hidden: Set<Card>
         get() = parseHidden(p.getStringSet("hidden.cards", null))

@@ -483,7 +483,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var showCheck by remember { mutableStateOf(false) }
-    if (showCheck) DataCheckSheet(actions) { showCheck = false }
+    if (showCheck) DataCheckSheet(actions, state.samsungInstalled) { showCheck = false }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = pal.panel2, contentColor = pal.text) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -515,6 +515,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
             Choices(listOf(true to "mi · lb", false to "km · kg"), s.miles) { onChange(s.goal, it, s.theme) }
             Label("THEME")
             Choices(listOf(ThemeChoice.AUTO to "Auto", ThemeChoice.OLED to "OLED", ThemeChoice.NAVY to "Navy"), s.theme) { onChange(s.goal, s.miles, it) }
+            PhoneStepsSettings(state, actions)
             Label("YOUR DATA")
             PadButton("Export daily steps (CSV)", actions::exportCsv, Modifier.fillMaxWidth())
             PadButton("What's in Health Connect", { showCheck = true }, Modifier.fillMaxWidth())
@@ -527,7 +528,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
                 }, Modifier.weight(1f))
                 PadButton("Clear", actions::clearLog, Modifier.weight(1f))
             }
-            Text("OpenHealth reads from Health Connect and only saves the height, weight, water and food you enter. It has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
+            Text("OpenHealth reads from Health Connect and only saves the height, weight, water and food you enter (and your phone's steps, if you turn on step counting). It has no internet permission. Steps counted by two sources (say, your watch and OpenPad during a treadmill walk) are counted once, using Health Connect's priority list (Health Connect → Data and access → Steps).",
                 color = pal.dim, fontSize = 13.sp)
         }
     }
@@ -560,6 +561,41 @@ private fun CardSettings(state: AppState, actions: Actions) {
                 )
             }
         }
+    }
+}
+
+/**
+ * Settings → phone step counting: off by default, for when Samsung Health no longer counts the
+ * phone's steps. Says plainly how double counting is avoided, and what's wrong when it can't count.
+ */
+@Composable
+private fun PhoneStepsSettings(state: AppState, actions: Actions) {
+    val s = state.settings
+    val st = state.phoneSteps
+    val pal = LocalPal.current
+    Label("PHONE STEP COUNTING")
+    Text("Only for when Samsung Health no longer counts your phone's steps. When on, OpenHealth reads the phone's step sensor about every 15 minutes and saves the steps to Health Connect. Leave it off while Samsung Health counts them.",
+        color = pal.dim, fontSize = 13.sp)
+    if (!st.hasSensor) {
+        Text("This phone has no step sensor, so OpenHealth can't count steps on it.", color = pal.dim, fontSize = 13.sp)
+        return
+    }
+    Choices(listOf(false to "Off", true to "On"), s.phoneSteps) { actions.setPhoneSteps(it) }
+    Text("If two apps count the same walk, Health Connect keeps it once: from the app highest in its Steps priority list (Health Connect → Data and access → Steps). Today's breakdown still shows both.",
+        color = pal.dim, fontSize = 13.sp)
+    if (!s.phoneSteps) return
+    when {
+        !st.motionAllowed || st.problem == app.openhealth.data.PhoneStepsProblem.MOTION -> {
+            Text("The Physical activity permission is off, so no steps are counted.", color = pal.warn, fontSize = 13.sp)
+            PadButton("Open app settings", actions::openAppSettings, Modifier.fillMaxWidth())
+        }
+        st.problem == app.openhealth.data.PhoneStepsProblem.SAVE -> {
+            Text("Couldn't save to Health Connect at the last check. The steps aren't lost: it tries again next time. Check that OpenHealth may write steps.",
+                color = pal.warn, fontSize = 13.sp)
+            PadButton("Open Health Connect", actions::openHealthConnect, Modifier.fillMaxWidth())
+        }
+        else -> Text(st.lastReadAt?.let { "Counting. Last checked ${app.openhealth.data.fmtAgoLong(((System.currentTimeMillis() - it) / 1000).coerceAtLeast(0))}." }
+            ?: "Counting starts from now: the first steps show up after the next check.", color = pal.dim, fontSize = 13.sp)
     }
 }
 
@@ -820,7 +856,7 @@ private fun WeightCard(b: app.openhealth.data.Body, height: app.openhealth.data.
 /** Which data types Health Connect has, who wrote the newest record and when: answers "is my watch syncing?". */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DataCheckSheet(actions: Actions, onDismiss: () -> Unit) {
+private fun DataCheckSheet(actions: Actions, samsungInstalled: Boolean, onDismiss: () -> Unit) {
     val pal = LocalPal.current
     var reload by remember { mutableStateOf(0) }
     val list by produceState<List<app.openhealth.data.TypeStatus>?>(null, reload) { value = null; value = actions.inventory() ?: emptyList() }
@@ -829,22 +865,31 @@ private fun DataCheckSheet(actions: Actions, onDismiss: () -> Unit) {
         containerColor = pal.panel2, contentColor = pal.text) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("What's in Health Connect", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text("The newest record of each kind in the last 30 days, and the app that saved it.", color = pal.dim, fontSize = 14.sp)
+            Text("The newest record of each kind in the last 30 days, and the app that saved it." +
+                if (samsungInstalled) " When another app saved the newest, the line under it says whether Samsung Health saved any." else "",
+                color = pal.dim, fontSize = 14.sp)
             val l = list
             when {
                 l == null -> Hint("Checking…")
                 l.isEmpty() -> { Hint("Couldn't read Health Connect."); PadButton("Try again", { reload++ }, Modifier.fillMaxWidth()) }
                 else -> {
+                    fun ago(t: Instant) = app.openhealth.data.fmtAgoLong(Duration.between(t, now).seconds.coerceAtLeast(0))
                     l.forEach { t ->
-                        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-                            Text(t.name, modifier = Modifier.weight(1f))
-                            val (txt, col) = when {
-                                !t.allowed -> "Not allowed" to pal.dim
-                                t.newest == null -> "Nothing yet" to pal.warn
-                                else -> "${t.source} · ${app.openhealth.data.fmtAgoLong(Duration.between(t.newest, now).seconds.coerceAtLeast(0))}" to pal.text
+                        Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(t.name, modifier = Modifier.weight(1f))
+                                val (txt, col) = when {
+                                    !t.allowed -> "Not allowed" to pal.dim
+                                    t.newest == null -> "Nothing yet" to pal.warn
+                                    else -> "${t.source} · ${ago(t.newest)}" to pal.text
+                                }
+                                Text(txt, color = col, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1.3f))
                             }
-                            Text(txt, color = col, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1.3f))
+                            if (samsungInstalled && t.otherNewest) Text(
+                                "Samsung Health: " + (t.samsung?.let { ago(it) } ?: "nothing in 30 days"),
+                                color = pal.dim, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                modifier = Modifier.fillMaxWidth())
                         }
                     }
                     val watch = setOf("Heart rate", "Sleep", "Blood oxygen", "Weight", "Body fat")

@@ -63,6 +63,8 @@ data class Settings(
     val reminderOn: Boolean = false, val reminderMinute: Int = app.openhealth.data.REMINDER_DEFAULT,
     /** Cards the user hid from the day screen. */
     val hidden: Set<app.openhealth.data.Card> = emptySet(),
+    /** Own phone step counting (off by default). */
+    val phoneSteps: Boolean = false,
 ) {
     fun shows(c: app.openhealth.data.Card) = c !in hidden
 }
@@ -95,7 +97,18 @@ class AppState {
     var hrv by mutableStateOf<app.openhealth.data.Hrv?>(null)
     /** Notifications are allowed (else the reminder can't show). */
     var notifyAllowed by mutableStateOf(true)
+    /** Own phone step counting: what Settings needs to show how it's going. */
+    var phoneSteps by mutableStateOf(PhoneStepsStatus())
 }
+
+/** Own phone step counting, for Settings: can it work, and when it last read the sensor. */
+data class PhoneStepsStatus(
+    val hasSensor: Boolean = true,
+    val motionAllowed: Boolean = true,
+    /** Last step sensor reading (epoch ms), null before the first. */
+    val lastReadAt: Long? = null,
+    val problem: app.openhealth.data.PhoneStepsProblem? = null,
+)
 
 const val HISTORY_DAYS = 366
 
@@ -114,7 +127,7 @@ private object Reads {
     var profileAt: Long? = null
     var hrv: app.openhealth.data.HrvRead? = null
 }
-private const val SAMSUNG = "com.sec.android.app.shealth"
+private const val SAMSUNG = app.openhealth.data.SAMSUNG_HEALTH
 
 class MainActivity : ComponentActivity() {
     private val repo by lazy { HealthRepo(this) }
@@ -177,7 +190,37 @@ class MainActivity : ComponentActivity() {
         state.notifyAllowed = Reminder.allowed(this)
     }
 
-    private fun readSettings() = Settings(prefs.goal, prefs.miles, prefs.theme, prefs.reminderOn, prefs.reminderMinute, prefs.hidden)
+    private fun readSettings() = Settings(prefs.goal, prefs.miles, prefs.theme, prefs.reminderOn, prefs.reminderMinute, prefs.hidden, prefs.phoneStepsOn)
+
+    private fun readPhoneSteps() {
+        state.phoneSteps = PhoneStepsStatus(PhoneStepCounter.hasSensor(this), PhoneStepCounter.motionAllowed(this),
+            prefs.counter?.at, prefs.phoneStepsProblem)
+    }
+
+    /** Turning phone step counting on: "Physical activity" first, then Health Connect's steps write permission. */
+    private val askMotion = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        log.add("steps.motionaccess", "granted" to ok)
+        readPhoneSteps()
+        if (ok) lifecycleScope.launch { withWrite(HealthRepo.STEPS_WRITE, HealthRepo.STEPS_WRITE) { startPhoneSteps() } }
+        else toast("Step counting needs the Physical activity permission")
+    }
+
+    private suspend fun startPhoneSteps() {
+        prefs.phoneStepsOn = true
+        log.add("steps.set", "on" to true)
+        state.settings = readSettings()
+        PhoneStepCounter.start(this)
+        readPhoneSteps()
+    }
+
+    /** Read the phone's step counter now (when counting is on), so the day screen is current. */
+    private suspend fun samplePhoneSteps() {
+        if (!prefs.phoneStepsOn) return
+        val saved = PhoneStepCounter.sample(this)
+        log.add("steps.sample", "saved" to saved, "problem" to (prefs.phoneStepsProblem?.name ?: "none"))
+        readPhoneSteps()
+        if (saved) refreshDay(LocalDate.now())
+    }
 
     /**
      * Change today's water or food log: [op] saves or deletes in Health Connect and returns how
@@ -218,6 +261,8 @@ class MainActivity : ComponentActivity() {
         state.settings = readSettings()
         state.notifyAllowed = Reminder.allowed(this)
         Reminder.schedule(this) // keeps the alarm set even if Android dropped it
+        PhoneStepCounter.schedule(this)
+        readPhoneSteps()
         log.add("app.start", "v" to BuildConfig.VERSION_NAME, "sdk" to android.os.Build.VERSION.SDK_INT)
         setContent {
             AppTheme(palFor(state.settings.theme)) {
@@ -227,7 +272,9 @@ class MainActivity : ComponentActivity() {
                     override suspend fun loadDay(date: LocalDate) = this@MainActivity.loadDay(date)
                     override suspend fun inventory(): List<app.openhealth.data.TypeStatus>? = runCatching { repo.inventory() }
                         .onSuccess { l -> log.add("hc.check", "allowed" to l.count { it.allowed }, "withData" to l.count { it.newest != null },
-                            "empty" to l.filter { it.allowed && it.newest == null }.joinToString("/") { it.name.replace(" ", "") }) }
+                            "empty" to l.filter { it.allowed && it.newest == null }.joinToString("/") { it.name.replace(" ", "") },
+                            // Which kinds Samsung Health shared in 30 days (names only): "is it writing heart rate / sleep?"
+                            "samsung" to l.filter { it.samsung != null }.joinToString("/") { it.name.replace(" ", "") }) }
                         .onFailure { log.add("hc.checkerror", "kind" to it.javaClass.simpleName) }
                         .getOrNull()
                     override suspend fun workoutStats(w: Workout): WorkoutStats? = runCatching { repo.workoutStats(w) }.getOrNull()
@@ -271,6 +318,21 @@ class MainActivity : ComponentActivity() {
                         if (on && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                             askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                     }
+                    override fun setPhoneSteps(on: Boolean) {
+                        if (on == prefs.phoneStepsOn) return
+                        if (!on) {
+                            prefs.phoneStepsOn = false
+                            log.add("steps.set", "on" to false)
+                            PhoneStepCounter.stop(this@MainActivity)
+                            state.settings = readSettings(); readPhoneSteps()
+                        } else if (!PhoneStepCounter.motionAllowed(this@MainActivity)) {
+                            askMotion.launch(android.Manifest.permission.ACTIVITY_RECOGNITION)
+                        } else lifecycleScope.launch { withWrite(HealthRepo.STEPS_WRITE, HealthRepo.STEPS_WRITE) { startPhoneSteps() } }
+                    }
+                    override fun openAppSettings() {
+                        val i = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null))
+                        runCatching { startActivity(i) }.onFailure { toast("Couldn't open app settings") }
+                    }
                     override fun setCardShown(card: app.openhealth.data.Card, shown: Boolean) {
                         prefs.hidden = if (shown) prefs.hidden - card else prefs.hidden + card
                         log.add("card.set", "card" to card.name, "shown" to shown)
@@ -289,7 +351,10 @@ class MainActivity : ComponentActivity() {
         // light (today, the last week of steps, new HRV readings), so the count stays current.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                while (true) { load(); delay(5 * 60_000L) }
+                while (true) {
+                    launch { samplePhoneSteps() }
+                    load(); delay(5 * 60_000L)
+                }
             }
         }
     }
@@ -448,6 +513,10 @@ interface Actions {
     fun setReminder(on: Boolean, minute: Int)
     /** Android's notification settings for OpenHealth. */
     fun openNotificationSettings()
+    /** Own phone step counting on/off (asks for Physical activity and Health Connect steps first). */
+    fun setPhoneSteps(on: Boolean)
+    /** Android's settings page for OpenHealth (to allow Physical activity again). */
+    fun openAppSettings()
     /** Show or hide a card on the day screen. */
     fun setCardShown(card: app.openhealth.data.Card, shown: Boolean)
     fun exportCsv()

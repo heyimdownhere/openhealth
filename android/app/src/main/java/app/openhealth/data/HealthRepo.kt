@@ -1,6 +1,6 @@
 // Reads steps, distance, calories, workouts, watch and body data from Health Connect
-// (written by Samsung Health, OpenPad and others). The only things OpenHealth writes
-// are the height and weight you type in, so it never adds a second copy of activity.
+// (written by Samsung Health, OpenPad and others). OpenHealth writes what you type in
+// (height, weight, water, food) and, only if you turn it on, the phone's own steps.
 package app.openhealth.data
 
 import android.content.Context
@@ -23,6 +23,7 @@ import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Volume
+import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Length
 import androidx.health.connect.client.units.Mass
@@ -94,6 +95,8 @@ class HealthRepo(private val ctx: Context) {
             HealthPermission.getWritePermission(NutritionRecord::class),
         )
         val WATER_WRITE: Set<String> = setOf(HealthPermission.getReadPermission(HydrationRecord::class), HealthPermission.getWritePermission(HydrationRecord::class))
+        /** Own phone step counting (opt-in): save the phone's steps. */
+        val STEPS_WRITE: Set<String> = setOf(HealthPermission.getWritePermission(StepsRecord::class))
         val FOOD_WRITE: Set<String> = setOf(HealthPermission.getReadPermission(NutritionRecord::class), HealthPermission.getWritePermission(NutritionRecord::class))
 
         /** Every type the data check lists, in the order shown. */
@@ -316,18 +319,31 @@ class HealthRepo(private val ctx: Context) {
         else HrvRead(today, mergeHrv(last.days, fresh, from, oldest), pkg ?: last.pkg)
     }
 
-    /** For each type: is it allowed, and the newest record in the last 30 days with the app that wrote it. */
+    /**
+     * For each type: is it allowed, and the newest record in the last 30 days with the app that
+     * wrote it. When another app wrote the newest one, also Samsung Health's newest, which answers
+     * "does Samsung Health share this at all?" even while, say, OpenPad wrote the latest steps.
+     */
     suspend fun inventory(): List<TypeStatus> = bg {
         val granted = granted()
         val now = Instant.now()
         val range = TimeRangeFilter.between(now.minus(Duration.ofDays(30)), now)
+        suspend fun newest(type: KClass<out Record>, from: Set<DataOrigin> = emptySet()) = runCatching {
+            client.readRecords(ReadRecordsRequest(type, range, dataOriginFilter = from, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
+        }.getOrNull()
         TYPES.map { (name, type) ->
-            if (HealthPermission.getReadPermission(type) !in granted) return@map TypeStatus(name, false, null, null)
-            val r = runCatching {
-                client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
-            }.getOrNull()
-            TypeStatus(name, true, r?.let(::recordTime), r?.metadata?.dataOrigin?.packageName)
-        }
+            async {
+                if (HealthPermission.getReadPermission(type) !in granted) return@async TypeStatus(name, false, null, null)
+                val r = newest(type)
+                val pkg = r?.metadata?.dataOrigin?.packageName
+                val samsung = when {
+                    r == null -> null
+                    pkg == SAMSUNG_HEALTH -> recordTime(r)
+                    else -> newest(type, setOf(DataOrigin(SAMSUNG_HEALTH)))?.let(::recordTime)
+                }
+                TypeStatus(name, true, r?.let(::recordTime), pkg, samsung)
+            }
+        }.awaitAll()
     }
 
     // Health Connect's IntervalRecord / InstantaneousRecord are internal: name the types we list.
@@ -391,6 +407,20 @@ class HealthRepo(private val ctx: Context) {
     /** Remove an entry OpenHealth saved (Health Connect refuses other apps' entries). */
     suspend fun deleteWater(id: String) = client.deleteRecords(HydrationRecord::class, listOf(id), emptyList())
     suspend fun deleteFood(id: String) = client.deleteRecords(NutritionRecord::class, listOf(id), emptyList())
+
+    /**
+     * Save steps from the phone's own step counter (opt-in), marked as recorded automatically
+     * by this phone. The id comes from the start time, so saving a span again replaces it.
+     */
+    suspend fun savePhoneSteps(spans: List<StepSpan>, zone: ZoneId = ZoneId.systemDefault()) {
+        if (spans.isEmpty()) return
+        val device = Device(type = Device.TYPE_PHONE, manufacturer = android.os.Build.MANUFACTURER, model = android.os.Build.MODEL)
+        client.insertRecords(spans.map { s ->
+            val from = Instant.ofEpochMilli(s.from); val to = Instant.ofEpochMilli(s.to)
+            StepsRecord(startTime = from, startZoneOffset = zone.rules.getOffset(from), endTime = to, endZoneOffset = zone.rules.getOffset(to),
+                count = s.steps, metadata = Metadata.autoRecorded(device, "phonesteps-${s.from}", s.to))
+        })
+    }
 
     /** Save what the user typed in, marked as entered by hand. */
     suspend fun saveHeight(meters: Double) {
