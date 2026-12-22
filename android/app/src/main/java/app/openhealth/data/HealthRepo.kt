@@ -1,6 +1,6 @@
 // Reads steps, distance, calories, workouts, watch and body data from Health Connect
-// (written by Samsung Health, OpenPad and others). The only things OpenHealth writes
-// are the height and weight you type in, so it never adds a second copy of activity.
+// (written by Samsung Health, OpenPad and others). OpenHealth writes what you type in
+// (height, weight, water, food) and, only if you turn it on, the phone's own steps.
 package app.openhealth.data
 
 import android.content.Context
@@ -23,6 +23,7 @@ import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Volume
+import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Length
 import androidx.health.connect.client.units.Mass
@@ -94,6 +95,8 @@ class HealthRepo(private val ctx: Context) {
             HealthPermission.getWritePermission(NutritionRecord::class),
         )
         val WATER_WRITE: Set<String> = setOf(HealthPermission.getReadPermission(HydrationRecord::class), HealthPermission.getWritePermission(HydrationRecord::class))
+        /** Own phone step counting (opt-in): save the phone's steps. */
+        val STEPS_WRITE: Set<String> = setOf(HealthPermission.getWritePermission(StepsRecord::class))
         val FOOD_WRITE: Set<String> = setOf(HealthPermission.getReadPermission(NutritionRecord::class), HealthPermission.getWritePermission(NutritionRecord::class))
 
         /** Every type the data check lists, in the order shown. */
@@ -316,18 +319,123 @@ class HealthRepo(private val ctx: Context) {
         else HrvRead(today, mergeHrv(last.days, fresh, from, oldest), pkg ?: last.pkg)
     }
 
-    /** For each type: is it allowed, and the newest record in the last 30 days with the app that wrote it. */
+    /**
+     * For each type: is it allowed, and the newest record in the last 30 days with the app that
+     * wrote it. When another app wrote the newest one, also Samsung Health's newest, which answers
+     * "does Samsung Health share this at all?" even while, say, OpenPad wrote the latest steps.
+     */
     suspend fun inventory(): List<TypeStatus> = bg {
         val granted = granted()
         val now = Instant.now()
         val range = TimeRangeFilter.between(now.minus(Duration.ofDays(30)), now)
+        suspend fun newest(type: KClass<out Record>, from: Set<DataOrigin> = emptySet()) = runCatching {
+            client.readRecords(ReadRecordsRequest(type, range, dataOriginFilter = from, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
+        }.getOrNull()
         TYPES.map { (name, type) ->
-            if (HealthPermission.getReadPermission(type) !in granted) return@map TypeStatus(name, false, null, null)
-            val r = runCatching {
-                client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
-            }.getOrNull()
-            TypeStatus(name, true, r?.let(::recordTime), r?.metadata?.dataOrigin?.packageName)
+            async {
+                if (HealthPermission.getReadPermission(type) !in granted) return@async TypeStatus(name, false, null, null)
+                val r = newest(type)
+                val pkg = r?.metadata?.dataOrigin?.packageName
+                val samsung = when {
+                    r == null -> null
+                    pkg == SAMSUNG_HEALTH -> recordTime(r)
+                    else -> newest(type, setOf(DataOrigin(SAMSUNG_HEALTH)))?.let(::recordTime)
+                }
+                TypeStatus(name, true, r?.let(::recordTime), pkg, samsung)
+            }
+        }.awaitAll()
+    }
+
+    /** Every record of [type] in [range], newest first, up to [max] (a watch can save thousands). */
+    private suspend fun <T : Record> readAll(type: KClass<T>, range: TimeRangeFilter, max: Int = 10_000): List<T> {
+        val out = mutableListOf<T>()
+        var token: String? = null
+        do {
+            val page = client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = false, pageSize = 1000, pageToken = token))
+            out += page.records
+            token = page.pageToken
+        } while (token != null && out.size < max)
+        return out
+    }
+
+    /** Walks and nights for the weekly summary (its steps and weight are read already). */
+    suspend fun week(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): WeekReads = bg {
+        val first = LocalDate.now(zone).minusDays(WEEK_REPORT_DAYS)
+        val now = Instant.now()
+        val walks = async {
+            readAll(ExerciseSessionRecord::class, TimeRangeFilter.between(first.atStartOfDay(zone).toInstant(), now))
+                .filter { isWalk(it.exerciseType) }.map { WalkSpan(it.startTime, it.endTime) }
         }
+        val nights = async {
+            if (HealthPermission.getReadPermission(SleepSessionRecord::class) !in granted) null
+            // From noon the day before, so the first night is whole.
+            else nights(readAll(SleepSessionRecord::class, TimeRangeFilter.between(first.minusDays(1).atTime(12, 0).atZone(zone).toInstant(), now)).map { r ->
+                SleepSpan(r.startTime, r.endTime, sleepSummary(Duration.between(r.startTime, r.endTime).seconds,
+                    r.stages.map { StageSpan(it.stage, Duration.between(it.startTime, it.endTime).seconds) }).first)
+            }, zone)
+        }
+        WeekReads(walks.await(), nights.await())
+    }
+
+    /**
+     * Apps that shared a kind of data regularly over the last [RHYTHM_DAYS] days and then stopped.
+     * Totals per day and app rather than records (heart rate alone would be tens of thousands).
+     * A kind that can't be read is skipped: no answer isn't "stopped".
+     */
+    suspend fun stoppedSources(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): List<Stopped> = bg {
+        val today = LocalDate.now(zone)
+        val first = today.minusDays(RHYTHM_DAYS - 1L)
+        val local = TimeRangeFilter.between(first.atStartOfDay(), today.plusDays(1).atStartOfDay())
+        fun type(k: Kind): KClass<out Record> = when (k) {
+            Kind.STEPS -> StepsRecord::class
+            Kind.HEART -> HeartRateRecord::class
+            Kind.SLEEP -> SleepSessionRecord::class
+            Kind.SPO2 -> OxygenSaturationRecord::class
+            Kind.WORKOUTS -> ExerciseSessionRecord::class
+            Kind.WEIGHT -> WeightRecord::class
+        }
+        /** Days with data per package. */
+        suspend fun byApp(k: Kind): Map<String, Set<LocalDate>> {
+            val metric = when (k) {
+                Kind.STEPS -> StepsRecord.COUNT_TOTAL
+                Kind.HEART -> HeartRateRecord.BPM_AVG
+                Kind.SLEEP -> SleepSessionRecord.SLEEP_DURATION_TOTAL
+                Kind.WORKOUTS -> ExerciseSessionRecord.EXERCISE_DURATION_TOTAL
+                Kind.WEIGHT -> WeightRecord.WEIGHT_AVG
+                Kind.SPO2 -> return readAll(OxygenSaturationRecord::class, // Health Connect has no totals for it
+                    TimeRangeFilter.between(first.atStartOfDay(zone).toInstant(), Instant.now()))
+                    .groupBy { it.metadata.dataOrigin.packageName }.mapValues { (_, l) -> l.map { it.time.atZone(zone).toLocalDate() }.toSet() }
+            }
+            return client.aggregate(AggregateRequest(setOf(metric), local)).dataOrigins.associate { o ->
+                o.packageName to client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(setOf(metric), local, Period.ofDays(1), setOf(o)))
+                    .filter { it.result[metric] != null }.map { it.startTime.toLocalDate() }.toSet()
+            }
+        }
+        val found = Kind.entries.filter { HealthPermission.getReadPermission(type(it)) in granted }.map { k ->
+            async {
+                try { byApp(k).filterKeys { it != ctx.packageName }.map { (pkg, days) -> Triple(k, pkg, days) } } // own steps have their own check in Settings
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { emptyList() }
+            }
+        }.awaitAll().flatten()
+        // By name, not package: "This phone" can come back under a new id.
+        fun sources(extra: Map<Pair<Kind, String>, LocalDate> = emptyMap()) = found.groupBy { it.first to sourceName(it.second) }
+            .map { (key, l) -> SourceDays(key.first, key.second, l.flatMap { it.third }.toSet() + setOfNotNull(extra[key])) }
+        val suspects = findStopped(sources(), today)
+        if (suspects.isEmpty()) return@bg suspects
+        // Totals leave out apps missing from Health Connect's priority list, so check the records themselves.
+        val newest = HashMap<Pair<Kind, String>, LocalDate>()
+        val unsure = HashSet<Pair<Kind, String>>()
+        suspects.forEach { s ->
+            val key = s.kind to s.source
+            val apps = found.filter { it.first == s.kind && sourceName(it.second) == s.source }.map { DataOrigin(it.second) }.toSet()
+            try {
+                client.readRecords(ReadRecordsRequest(type(s.kind), TimeRangeFilter.between(s.last.atStartOfDay(zone).toInstant(), Instant.now()),
+                    dataOriginFilter = apps, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
+                    ?.let { newest[key] = recordTime(it).atZone(zone).toLocalDate() }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { unsure += key }
+        }
+        findStopped(sources(newest), today).filter { (it.kind to it.source) !in unsure }
     }
 
     // Health Connect's IntervalRecord / InstantaneousRecord are internal: name the types we list.
@@ -391,6 +499,20 @@ class HealthRepo(private val ctx: Context) {
     /** Remove an entry OpenHealth saved (Health Connect refuses other apps' entries). */
     suspend fun deleteWater(id: String) = client.deleteRecords(HydrationRecord::class, listOf(id), emptyList())
     suspend fun deleteFood(id: String) = client.deleteRecords(NutritionRecord::class, listOf(id), emptyList())
+
+    /**
+     * Save steps from the phone's own step counter (opt-in), marked as recorded automatically
+     * by this phone. The id comes from the start time, so saving a span again replaces it.
+     */
+    suspend fun savePhoneSteps(spans: List<StepSpan>, zone: ZoneId = ZoneId.systemDefault()) {
+        if (spans.isEmpty()) return
+        val device = Device(type = Device.TYPE_PHONE, manufacturer = android.os.Build.MANUFACTURER, model = android.os.Build.MODEL)
+        client.insertRecords(spans.map { s ->
+            val from = Instant.ofEpochMilli(s.from); val to = Instant.ofEpochMilli(s.to)
+            StepsRecord(startTime = from, startZoneOffset = zone.rules.getOffset(from), endTime = to, endZoneOffset = zone.rules.getOffset(to),
+                count = s.steps, metadata = Metadata.autoRecorded(device, "phonesteps-${s.from}", s.to))
+        })
+    }
 
     /** Save what the user typed in, marked as entered by hand. */
     suspend fun saveHeight(meters: Double) {

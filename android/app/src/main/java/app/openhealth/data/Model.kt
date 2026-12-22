@@ -229,10 +229,17 @@ fun fmtAgoLong(seconds: Long): String = when {
     else -> "${seconds / 86400} days ago"
 }
 
-/** What Health Connect holds for one data type: the newest record in the last 30 days and who wrote it. */
-data class TypeStatus(val name: String, val allowed: Boolean, val newest: Instant?, val pkg: String?) {
+/**
+ * What Health Connect holds for one data type: the newest record in the last 30 days and who
+ * wrote it, and Samsung Health's own newest record (it may be older than another app's).
+ */
+data class TypeStatus(val name: String, val allowed: Boolean, val newest: Instant?, val pkg: String?, val samsung: Instant? = null) {
     val source: String? get() = pkg?.let { sourceName(it) }
+    /** Another app wrote the newest record: worth saying whether Samsung Health wrote any. */
+    val otherNewest: Boolean get() = pkg != null && pkg != SAMSUNG_HEALTH
 }
+
+const val SAMSUNG_HEALTH = "com.sec.android.app.shealth"
 
 /** Latest height (metres) and the app that saved it. */
 data class Height(val meters: Double, val pkg: String) {

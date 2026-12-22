@@ -10,8 +10,9 @@ Connect as the hub, easy/small/quick.
 
 ## 1. Phone app MVP: daily activity (read-only from Health Connect)
 Data comes only from Samsung Health (phone + watch) and OpenPad via Health
-Connect. OpenHealth writes nothing, so it can't double count. Health Connect
-removes overlaps between sources by its priority list.
+Connect. OpenHealth writes no activity (unless own phone step counting, below,
+is turned on), so it can't double count. Health Connect removes overlaps between
+sources by its priority list.
 - [x] New Android app (Kotlin + Compose, minSdk 33, no INTERNET permission; debug build `app.openhealth.debug`)
 - [x] Today screen: de-duplicated steps vs goal, per-source breakdown with "counted once" overlap, distance, calories, workout time
 - [x] Last 7 days bar chart
@@ -28,7 +29,8 @@ removes overlaps between sources by its priority list.
 - [x] Month view (calendar, tap a day)
 - [x] CSV export of daily steps; local-only troubleshooting log (no health values)
 - [x] 0.2.0: warn when a source's steps were left out by Health Connect's priority list (e.g. phone lying still during an OpenPad walk), with a button to Health Connect
-- [ ] Later, if Samsung Health is dropped: own phone step counting (`TYPE_STEP_COUNTER`, ACTIVITY_RECOGNITION, sample every 15 min, survive reboots) writing `StepsRecord`
+- [x] Own phone step counting, for when Samsung Health is dropped (2026-12-13): Settings → Phone step counting, **off by default**. Reads the phone's step counter about every 15 minutes (inexact alarm, plus whenever the app is open), saves new steps as `StepsRecord` (split at midnight), set again after a restart. A restart resets the counter: steps since the restart still count, at most ~15 min before it are lost. A failed save is retried, not lost. Settings explains that Health Connect keeps an overlapping walk once, by its Steps priority list. Asks for Physical activity and Health Connect steps permission only when turned on
+  - [ ] Phone check: turn it on, walk, confirm steps show as "OpenHealth" on Today and Samsung Health's stay counted once (put Samsung Health or OpenHealth first in Health Connect → Steps priority)
 
 ## 2. Watch data (Galaxy Watch 7)
 - [ ] **Via Health Connect first:** read what Samsung Health writes (steps, exercise, heart rate, sleep sessions, SpO2, weight/body fat if shared) and show it. Check which types Samsung actually writes on this phone
@@ -36,6 +38,7 @@ removes overlaps between sources by its priority list.
 - [x] Settings → **What's in Health Connect**: per data type, the newest record in 30 days, which app wrote it, or "Nothing yet" (with a pointer to Samsung Health's Health Connect settings)
 - Samsung Health's Health Connect write permissions on this phone (2026-12-07): steps, distance, exercise, heart rate, sleep, SpO2, total calories, weight, body fat, BMR, blood pressure, blood glucose, nutrition, VO2 max, height, speed, power. **Not** resting heart rate or active calories, so those stay empty unless another app writes them
 - [ ] Confirm Samsung Health actually writes heart rate / sleep / SpO2 to Health Connect on this phone (none yet on 2026-12-07, though it has the write permissions)
+  - [x] What's in Health Connect now also says whether Samsung Health saved each kind in the last 30 days when another app saved the newest record (e.g. OpenPad's steps), and the troubleshooting log lists the kinds Samsung Health shared (names only). Open it after a night with the watch on to check
 - [ ] **Own Wear OS app (later, replaces Samsung Health for the watch):** research notes in [docs/wear-os.md](docs/wear-os.md)
   - [x] Research Health Services on Wear OS: passive steps, heart rate, floors, calories; exercise tracking (passive client fits; no sleep stages or HRV there)
   - [x] Data path watch → phone without any cloud: Wearable Data Layer (Bluetooth, Google Play services) vs a direct BLE channel; check that Data Layer doesn't need the internet. Found: Data Layer falls back to Google's servers (encrypted) when Bluetooth is down, so it's either "nearby phone only" or our own BLE link
@@ -52,6 +55,9 @@ removes overlaps between sources by its priority list.
 - [x] Stress / HRV trend (only from data the watch provides): Today → Heart rate variability card (latest day vs your 30-day usual, daily line), shown only when an app shares HRV. Samsung Health doesn't list HRV among its Health Connect writes, so this stays empty until a watch app (our own, later) writes it
 - [x] Goals and gentle reminders (local notifications only): Settings → Evening reminder, off by default; one notification at the chosen time only when the step goal isn't reached (with "about N minutes of walking"), set again after a restart
 - [x] Home-screen widget: today's steps
+- [x] Weekly summary on Today (2026-12-22): steps a day, walks, sleep a night and average weight; This week / Last week. Only finished days count, a week in progress is compared with the same weekdays of the week before, and missing days are left out instead of counted as zero. A walk recorded by two apps counts once
+- [x] Warning when an app stops sharing (2026-12-22): steps, heart rate, sleep, blood oxygen, workouts and weight, judged by that app's own rhythm over 60 days (daily data after two empty days, workouts and weight after at least two weeks). Dismiss per stop; also marked in What's in Health Connect. In the app only, no notifications, no new permissions
+  - [ ] Phone check: the weekly numbers look right against the day pages and Samsung Health; no false warning for OpenPad or a source that only writes now and then; Today still opens as fast (log: `hc.week`, `hc.stopped` ms)
 
 ## Not doing
 - Cloud sync, accounts, social/challenges, "AI" insights, ads, third-party SDKs
