@@ -75,6 +75,7 @@ import app.openhealth.data.fmtDistance
 import app.openhealth.data.fmtInt
 import app.openhealth.data.fmtMinutes
 import app.openhealth.data.fmtPace
+import app.openhealth.data.shownWith
 import app.openhealth.data.streak
 import app.openhealth.data.weekEnding
 import kotlinx.coroutines.delay
@@ -222,9 +223,15 @@ private fun ColumnScope.DayContent(
 ) {
     val s = state.settings
     val d = v.day
-    if (isToday && state.samsungInstalled && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
+    val warn = if (isToday && s.shows(Card.STOPPED)) remember(state.stopped, state.dismissedStops, s.hidden) {
+        app.openhealth.data.toWarn(state.stopped.filter { it.kind.shownWith(s.hidden) }, state.dismissedStops)
+    } else emptyList()
+    // The stopped card says the same and more when Samsung Health's steps have been gone for days.
+    val samsungStopped = warn.any { (name, l) -> name == app.openhealth.data.sourceName(SAMSUNG) && l.any { it.kind == app.openhealth.data.Kind.STEPS } }
+    if (isToday && state.samsungInstalled && !samsungStopped && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
     StepsCard(d, s.goal)
     Sources(d, actions)
+    warn.forEach { (name, stops) -> StoppedCard(name, stops, state, actions) }
     // Same height for all three tiles, whichever has the extra line.
     if (s.shows(Card.ACTIVITY)) Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", null, Modifier.weight(1f))
@@ -251,6 +258,7 @@ private fun ColumnScope.DayContent(
     if (watchCards && isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
         Text("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.",
             color = LocalPal.current.dim, fontSize = 13.sp)
+    if (isToday && s.shows(Card.WEEK) && state.history.isNotEmpty()) state.week?.let { WeekCard(state, it) }
     if (s.shows(Card.CHART) && state.history.isNotEmpty()) { // the year's steps arrive just after today's
         Segmented(listOf(false to "Week", true to "Month"), month, setMonth)
         if (month) {
@@ -483,7 +491,7 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var showCheck by remember { mutableStateOf(false) }
-    if (showCheck) DataCheckSheet(actions, state.samsungInstalled) { showCheck = false }
+    if (showCheck) DataCheckSheet(actions, state.samsungInstalled, state.stopped) { showCheck = false }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = pal.panel2, contentColor = pal.text) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -540,7 +548,7 @@ private fun CardSettings(state: AppState, actions: Actions) {
     val s = state.settings
     val pal = LocalPal.current
     Label("TODAY SCREEN")
-    Text("Choose which cards to show. Steps are always shown. Hidden cards keep their data; turn them back on any time.",
+    Text("Choose which cards to show. Steps are always shown. Hidden cards keep their data (it's also left out of the weekly summary and warnings); turn them back on any time.",
         color = pal.dim, fontSize = 13.sp)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(pal.panel)) {
         Card.entries.forEach { c ->
@@ -856,7 +864,7 @@ private fun WeightCard(b: app.openhealth.data.Body, height: app.openhealth.data.
 /** Which data types Health Connect has, who wrote the newest record and when: answers "is my watch syncing?". */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DataCheckSheet(actions: Actions, samsungInstalled: Boolean, onDismiss: () -> Unit) {
+private fun DataCheckSheet(actions: Actions, samsungInstalled: Boolean, stopped: List<app.openhealth.data.Stopped>, onDismiss: () -> Unit) {
     val pal = LocalPal.current
     var reload by remember { mutableStateOf(0) }
     val list by produceState<List<app.openhealth.data.TypeStatus>?>(null, reload) { value = null; value = actions.inventory() ?: emptyList() }
@@ -890,6 +898,10 @@ private fun DataCheckSheet(actions: Actions, samsungInstalled: Boolean, onDismis
                                 "Samsung Health: " + (t.samsung?.let { ago(it) } ?: "nothing in 30 days"),
                                 color = pal.dim, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End,
                                 modifier = Modifier.fillMaxWidth())
+                            stopped.filter { it.kind.label == t.name }.forEach {
+                                Text("${it.source} stopped: nothing since ${shortDate(it.last)}", color = pal.warn, fontSize = 13.sp,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.fillMaxWidth())
+                            }
                         }
                     }
                     val watch = setOf("Heart rate", "Sleep", "Blood oxygen", "Weight", "Body fat")
@@ -904,6 +916,88 @@ private fun DataCheckSheet(actions: Actions, samsungInstalled: Boolean, onDismis
                 }
             }
         }
+    }
+}
+
+private fun shortDate(d: LocalDate): String = d.format(DateTimeFormatter.ofPattern("EEE, MMM d"))
+
+/** An app that shared data regularly has gone quiet: what stopped, since when, what to check. */
+@Composable
+private fun StoppedCard(name: String, stops: List<app.openhealth.data.Stopped>, state: AppState, actions: Actions) {
+    val pal = LocalPal.current
+    val samsung = state.samsungInstalled && name == app.openhealth.data.sourceName(SAMSUNG)
+    var showCheck by remember { mutableStateOf(false) }
+    if (showCheck) DataCheckSheet(actions, state.samsungInstalled, state.stopped) { showCheck = false }
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel2).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("$name stopped sharing ${app.openhealth.data.joinWords(stops.map { it.kind.inText })}", fontWeight = FontWeight.SemiBold, color = pal.warn)
+        stops.forEach {
+            Text("${it.kind.label}: nothing since ${shortDate(it.last)}. It used to come ${app.openhealth.data.rhythmText(it.everyDays)}.", fontSize = 14.sp)
+        }
+        Text((if (stops.all { it.byYou }) "If you've just taken a break, dismiss this. Otherwise: " else "") +
+            if (samsung) "Open Samsung Health so it can sync, check that your watch is connected, and check that it's still allowed to share with Health Connect."
+            else if (name == "This phone" || name == "Health Connect") "Check in Health Connect that it's still counting and allowed to save data."
+            else "Open $name so it can sync, and check in Health Connect that it's still allowed to save data.",
+            color = pal.dim, fontSize = 14.sp)
+        if (samsung) PadButton("Open Samsung Health", actions::openSamsung, Modifier.fillMaxWidth())
+        else PadButton("Open Health Connect", actions::openHealthConnect, Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PadButton("See all data", { showCheck = true }, Modifier.weight(1f), label = "See what's in Health Connect")
+            PadButton("Dismiss", { actions.dismissStopped(stops) }, Modifier.weight(1f), label = "Dismiss this warning about $name")
+        }
+    }
+}
+
+/** This week so far against the same days last week, or last week against the one before. Numbers only, no verdicts. */
+@Composable
+private fun WeekCard(state: AppState, reads: app.openhealth.data.WeekReads) {
+    val pal = LocalPal.current
+    val today = LocalDate.now()
+    val zone = ZoneId.systemDefault()
+    val s = state.settings
+    val current = app.openhealth.data.thisWeek(today)
+    val rows = remember(today, reads, state.history, state.body, s.miles, s.hidden) {
+        // Hidden cards stay hidden here too.
+        val r = app.openhealth.data.WeekReads(reads.walks.takeIf { s.shows(Card.WORKOUTS) }, reads.nights.takeIf { s.shows(Card.SLEEP) })
+        val weights = state.body?.series.orEmpty().takeIf { s.shows(Card.WEIGHT) }.orEmpty()
+        fun of(w: app.openhealth.data.WeekSpan) = app.openhealth.data.weekRows(w, state.history, r, weights, s.miles, zone)
+        (current?.let(::of)) to of(app.openhealth.data.lastWeek(today))
+    }
+    if (rows.first.isNullOrEmpty() && rows.second.isEmpty()) return
+    // On a Monday no day of this week is over yet: start on last week.
+    var last by androidx.compose.runtime.saveable.rememberSaveable(today.toString()) { mutableStateOf(current == null) }
+    val span = if (last) app.openhealth.data.lastWeek(today) else current
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Label("WEEKLY SUMMARY")
+        // Its own darker track, so the switch stands out on the card.
+        Box(Modifier.clip(RoundedCornerShape(12.dp)).background(pal.bg).padding(1.dp)) {
+            Segmented(listOf(false to "This week", true to "Last week"), last) { last = it }
+        }
+        if (span == null) { Hint("The first day of this week isn't over yet. Its numbers start tomorrow."); return@Column }
+        fun day(d: LocalDate) = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+        val which = if (span.days.size == 1) day(span.days.first()) else "${day(span.days.first())}–${day(span.days.last())}"
+        Text(when {
+            last -> "$which, compared with the week before"
+            span.days.size == 1 -> "$which so far, compared with the same day last week"
+            else -> "$which so far, compared with the same days last week"
+        }, color = pal.dim, fontSize = 13.sp)
+        val shown = (if (last) rows.second else rows.first).orEmpty()
+        if (shown.isEmpty()) Hint("No data for these days.")
+        shown.forEach { r ->
+            Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(r.label, Modifier.weight(1f).padding(end = 8.dp))
+                    if (r.now != null) Text(r.now, style = Numbers, fontSize = 20.sp, maxLines = 1)
+                    else Text(r.none, color = pal.dim, fontSize = 15.sp)
+                }
+                Row {
+                    Text(if (r.before != null) "Before: ${r.before}" else if (r.none == "No data") "No data before" else "None recorded before",
+                        Modifier.weight(1f).padding(end = 8.dp), color = pal.dim, fontSize = 13.sp)
+                    if (r.change != null) Text(r.change, color = pal.dim, fontSize = 13.sp)
+                }
+                if (r.coverage != null) Text(r.coverage, color = pal.dim, fontSize = 12.sp)
+            }
+        }
+        if (!last) Text("Today counts once it's over.", color = pal.dim, fontSize = 12.sp)
     }
 }
 

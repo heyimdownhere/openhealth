@@ -95,6 +95,11 @@ class AppState {
     var height by mutableStateOf<app.openhealth.data.Height?>(null)
     /** Heart rate variability trend, when a watch app shares it. */
     var hrv by mutableStateOf<app.openhealth.data.Hrv?>(null)
+    /** Walks and nights for the weekly summary; null until read. */
+    var week by mutableStateOf<app.openhealth.data.WeekReads?>(null)
+    /** Apps that stopped sharing a kind of data, dismissed or not. */
+    var stopped by mutableStateOf<List<app.openhealth.data.Stopped>>(emptyList())
+    var dismissedStops by mutableStateOf<Set<String>>(emptySet())
     /** Notifications are allowed (else the reminder can't show). */
     var notifyAllowed by mutableStateOf(true)
     /** Own phone step counting: what Settings needs to show how it's going. */
@@ -126,7 +131,17 @@ private object Reads {
     /** When weight and height were last read (elapsedRealtime), null = read them next time. */
     var profileAt: Long? = null
     var hrv: app.openhealth.data.HrvRead? = null
+    var week: app.openhealth.data.WeekReads? = null
+    /** When and on which day the weekly summary's walks and nights were read. */
+    var weekAt: Long? = null
+    var weekOn: LocalDate? = null
+    var stopped: List<app.openhealth.data.Stopped> = emptyList()
+    var stoppedAt: Long? = null
+    var stoppedOn: LocalDate? = null
 }
+/** Looking for apps that stopped sharing: a few times a day is plenty (sooner while a warning shows). */
+private const val STOPPED_MAX_AGE_MS = 6 * 60 * 60_000L
+
 private const val SAMSUNG = app.openhealth.data.SAMSUNG_HEALTH
 
 class MainActivity : ComponentActivity() {
@@ -259,6 +274,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         state.settings = readSettings()
+        state.dismissedStops = prefs.dismissedStops
         state.notifyAllowed = Reminder.allowed(this)
         Reminder.schedule(this) // keeps the alarm set even if Android dropped it
         PhoneStepCounter.schedule(this)
@@ -337,6 +353,13 @@ class MainActivity : ComponentActivity() {
                         prefs.hidden = if (shown) prefs.hidden - card else prefs.hidden + card
                         log.add("card.set", "card" to card.name, "shown" to shown)
                         state.settings = readSettings()
+                        // These two aren't read while hidden.
+                        if (shown && (card == app.openhealth.data.Card.WEEK || card == app.openhealth.data.Card.STOPPED)) reload()
+                    }
+                    override fun dismissStopped(stops: List<app.openhealth.data.Stopped>) {
+                        val keep = app.openhealth.data.keepDismissed(prefs.dismissedStops, LocalDate.now()) + stops.map { it.key }
+                        prefs.dismissedStops = keep; state.dismissedStops = keep
+                        log.add("stopped.dismiss", "kinds" to stops.size)
                     }
                     override fun openNotificationSettings() {
                         val i = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -397,11 +420,13 @@ class MainActivity : ComponentActivity() {
             if (!HealthRepo.hasAccess(g)) { state.access = Access.Needed; return }
             state.watchMissing = !g.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
             // Different grants can mean different data: read everything again.
-            if (Reads.granted != g) { Reads.granted = g; Reads.historyOn = null; Reads.profileAt = null; Reads.hrv = null }
+            if (Reads.granted != g) { Reads.granted = g; Reads.historyOn = null; Reads.profileAt = null; Reads.hrv = null; Reads.weekAt = null; Reads.stoppedAt = null }
             // A new screen (after a rotation, say) starts from what this process already read.
             if (state.history.isEmpty()) state.history = Reads.history
             if (!state.bodyKnown && Reads.profileAt != null) { state.body = Reads.body; state.height = Reads.height; state.bodyKnown = true }
             if (state.hrv == null) state.hrv = Reads.hrv?.hrv
+            if (state.week == null) state.week = Reads.week
+            if (state.stopped.isEmpty()) state.stopped = Reads.stopped
             // Show the day screen at once; today is read first, then the rest side by side.
             state.access = Access.Ready
             // Refresh today in place; other cached days are read again when next shown
@@ -433,7 +458,10 @@ class MainActivity : ComponentActivity() {
                 }
                 // HRV: days that are over are kept; only newer readings are read.
                 launch { optional("hc.hrverror") { repo.hrv(g, Reads.hrv) }.onSuccess { Reads.hrv = it; state.hrv = it?.hrv } }
+                launch { readWeek(g, force) }
             }
+            // Last, and on its own: neither the screen nor the refresh spinner waits for it.
+            if (stoppedJob?.isActive != true) stoppedJob = lifecycleScope.launch { readStopped(g, force) }
             if (profile) log.add("hc.body", "weight" to (state.body != null), "fat" to (state.body?.fatPercent != null), "height" to (state.height != null), "hrv" to (state.hrv != null))
             log.add("hc.load", "days" to state.days.size)
         } finally {
@@ -441,6 +469,31 @@ class MainActivity : ComponentActivity() {
             val next = again; again = null
             // A pull during an automatic refresh keeps its spinner until its own refresh is done.
             if (next != null && currentCoroutineContext().isActive) reload(next) else state.pulling = false
+        }
+    }
+
+    /** Walks and nights for the weekly summary: finished days hardly change, so at most hourly. */
+    private suspend fun readWeek(g: Set<String>, force: Boolean) {
+        if (!state.settings.shows(app.openhealth.data.Card.WEEK)) return
+        val day = LocalDate.now(); val at = SystemClock.elapsedRealtime()
+        if (!force && Reads.weekOn == day && !due(Reads.weekAt, at, PROFILE_MAX_AGE_MS)) return
+        optional("hc.weekerror") { repo.week(g) }.onSuccess {
+            Reads.week = it; Reads.weekAt = at; Reads.weekOn = day; state.week = it
+            log.add("hc.week", "ms" to SystemClock.elapsedRealtime() - at)
+        }.onFailure { if (state.week == null) state.week = app.openhealth.data.WeekReads(null, null) } // steps and weight still show
+    }
+
+    private var stoppedJob: kotlinx.coroutines.Job? = null
+
+    /** Look for apps that stopped sharing; again on every refresh while one is listed, so it clears once data is back. */
+    private suspend fun readStopped(g: Set<String>, force: Boolean) {
+        if (!state.settings.shows(app.openhealth.data.Card.STOPPED)) return
+        val day = LocalDate.now(); val at = SystemClock.elapsedRealtime()
+        val showing = app.openhealth.data.toWarn(state.stopped, state.dismissedStops).isNotEmpty()
+        if (!force && !showing && Reads.stoppedOn == day && !due(Reads.stoppedAt, at, STOPPED_MAX_AGE_MS)) return
+        optional("hc.stoppederror") { repo.stoppedSources(g) }.onSuccess {
+            Reads.stopped = it; Reads.stoppedAt = at; Reads.stoppedOn = day; state.stopped = it
+            log.add("hc.stopped", "ms" to SystemClock.elapsedRealtime() - at, "kinds" to it.size)
         }
     }
 
@@ -519,6 +572,8 @@ interface Actions {
     fun openAppSettings()
     /** Show or hide a card on the day screen. */
     fun setCardShown(card: app.openhealth.data.Card, shown: Boolean)
+    /** Hide the warning for these stops for good (a new stop warns again). */
+    fun dismissStopped(stops: List<app.openhealth.data.Stopped>)
     fun exportCsv()
     fun logText(): String
     fun clearLog()

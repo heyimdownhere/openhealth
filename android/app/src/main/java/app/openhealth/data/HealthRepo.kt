@@ -346,6 +346,98 @@ class HealthRepo(private val ctx: Context) {
         }.awaitAll()
     }
 
+    /** Every record of [type] in [range], newest first, up to [max] (a watch can save thousands). */
+    private suspend fun <T : Record> readAll(type: KClass<T>, range: TimeRangeFilter, max: Int = 10_000): List<T> {
+        val out = mutableListOf<T>()
+        var token: String? = null
+        do {
+            val page = client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = false, pageSize = 1000, pageToken = token))
+            out += page.records
+            token = page.pageToken
+        } while (token != null && out.size < max)
+        return out
+    }
+
+    /** Walks and nights for the weekly summary (its steps and weight are read already). */
+    suspend fun week(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): WeekReads = bg {
+        val first = LocalDate.now(zone).minusDays(WEEK_REPORT_DAYS)
+        val now = Instant.now()
+        val walks = async {
+            readAll(ExerciseSessionRecord::class, TimeRangeFilter.between(first.atStartOfDay(zone).toInstant(), now))
+                .filter { isWalk(it.exerciseType) }.map { WalkSpan(it.startTime, it.endTime) }
+        }
+        val nights = async {
+            if (HealthPermission.getReadPermission(SleepSessionRecord::class) !in granted) null
+            // From noon the day before, so the first night is whole.
+            else nights(readAll(SleepSessionRecord::class, TimeRangeFilter.between(first.minusDays(1).atTime(12, 0).atZone(zone).toInstant(), now)).map { r ->
+                SleepSpan(r.startTime, r.endTime, sleepSummary(Duration.between(r.startTime, r.endTime).seconds,
+                    r.stages.map { StageSpan(it.stage, Duration.between(it.startTime, it.endTime).seconds) }).first)
+            }, zone)
+        }
+        WeekReads(walks.await(), nights.await())
+    }
+
+    /**
+     * Apps that shared a kind of data regularly over the last [RHYTHM_DAYS] days and then stopped.
+     * Totals per day and app rather than records (heart rate alone would be tens of thousands).
+     * A kind that can't be read is skipped: no answer isn't "stopped".
+     */
+    suspend fun stoppedSources(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): List<Stopped> = bg {
+        val today = LocalDate.now(zone)
+        val first = today.minusDays(RHYTHM_DAYS - 1L)
+        val local = TimeRangeFilter.between(first.atStartOfDay(), today.plusDays(1).atStartOfDay())
+        fun type(k: Kind): KClass<out Record> = when (k) {
+            Kind.STEPS -> StepsRecord::class
+            Kind.HEART -> HeartRateRecord::class
+            Kind.SLEEP -> SleepSessionRecord::class
+            Kind.SPO2 -> OxygenSaturationRecord::class
+            Kind.WORKOUTS -> ExerciseSessionRecord::class
+            Kind.WEIGHT -> WeightRecord::class
+        }
+        /** Days with data per package. */
+        suspend fun byApp(k: Kind): Map<String, Set<LocalDate>> {
+            val metric = when (k) {
+                Kind.STEPS -> StepsRecord.COUNT_TOTAL
+                Kind.HEART -> HeartRateRecord.BPM_AVG
+                Kind.SLEEP -> SleepSessionRecord.SLEEP_DURATION_TOTAL
+                Kind.WORKOUTS -> ExerciseSessionRecord.EXERCISE_DURATION_TOTAL
+                Kind.WEIGHT -> WeightRecord.WEIGHT_AVG
+                Kind.SPO2 -> return readAll(OxygenSaturationRecord::class, // Health Connect has no totals for it
+                    TimeRangeFilter.between(first.atStartOfDay(zone).toInstant(), Instant.now()))
+                    .groupBy { it.metadata.dataOrigin.packageName }.mapValues { (_, l) -> l.map { it.time.atZone(zone).toLocalDate() }.toSet() }
+            }
+            return client.aggregate(AggregateRequest(setOf(metric), local)).dataOrigins.associate { o ->
+                o.packageName to client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(setOf(metric), local, Period.ofDays(1), setOf(o)))
+                    .filter { it.result[metric] != null }.map { it.startTime.toLocalDate() }.toSet()
+            }
+        }
+        val found = Kind.entries.filter { HealthPermission.getReadPermission(type(it)) in granted }.map { k ->
+            async {
+                try { byApp(k).filterKeys { it != ctx.packageName }.map { (pkg, days) -> Triple(k, pkg, days) } } // own steps have their own check in Settings
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { emptyList() }
+            }
+        }.awaitAll().flatten()
+        // By name, not package: "This phone" can come back under a new id.
+        fun sources(extra: Map<Pair<Kind, String>, LocalDate> = emptyMap()) = found.groupBy { it.first to sourceName(it.second) }
+            .map { (key, l) -> SourceDays(key.first, key.second, l.flatMap { it.third }.toSet() + setOfNotNull(extra[key])) }
+        val suspects = findStopped(sources(), today)
+        if (suspects.isEmpty()) return@bg suspects
+        // Totals leave out apps missing from Health Connect's priority list, so check the records themselves.
+        val newest = HashMap<Pair<Kind, String>, LocalDate>()
+        val unsure = HashSet<Pair<Kind, String>>()
+        suspects.forEach { s ->
+            val key = s.kind to s.source
+            val apps = found.filter { it.first == s.kind && sourceName(it.second) == s.source }.map { DataOrigin(it.second) }.toSet()
+            try {
+                client.readRecords(ReadRecordsRequest(type(s.kind), TimeRangeFilter.between(s.last.atStartOfDay(zone).toInstant(), Instant.now()),
+                    dataOriginFilter = apps, ascendingOrder = false, pageSize = 1)).records.firstOrNull()
+                    ?.let { newest[key] = recordTime(it).atZone(zone).toLocalDate() }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { unsure += key }
+        }
+        findStopped(sources(newest), today).filter { (it.kind to it.source) !in unsure }
+    }
+
     // Health Connect's IntervalRecord / InstantaneousRecord are internal: name the types we list.
     private fun recordTime(r: Record): Instant = when (r) {
         is StepsRecord -> r.endTime

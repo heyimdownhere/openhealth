@@ -13,8 +13,10 @@ enum class Card(val label: String) {
     HRV("Heart rate variability"),
     INTAKE("Water and food"),
     WEIGHT("Weight and height"),
+    WEEK("Weekly summary"),
     CHART("Week and month chart"),
     WORKOUTS("Workouts"),
+    STOPPED("Warning when an app stops sharing"),
 }
 
 /** Stored names back to cards; names from older or newer versions are ignored. */
@@ -73,6 +75,11 @@ class Prefs(context: Context) {
     var hidden: Set<Card>
         get() = parseHidden(p.getStringSet("hidden.cards", null))
         set(v) = p.edit().putStringSet("hidden.cards", v.map { it.name }.toSet()).apply()
+
+    /** Stopped-sharing warnings the user dismissed ([Stopped.key]). */
+    var dismissedStops: Set<String>
+        get() = p.getStringSet("stopped.dismissed", null).orEmpty().toSet()
+        set(v) = p.edit().putStringSet("stopped.dismissed", v).apply()
 
     /** The day the "goal reached" buzz last played, so it plays once a day. */
     var celebrated: String?
