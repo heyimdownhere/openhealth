@@ -5,7 +5,7 @@ import java.time.LocalDate
 
 enum class ThemeChoice { AUTO, OLED, NAVY }
 
-/** Cards on the day screen that can be hidden in Settings. Steps are always shown. */
+/** Cards that can be hidden in Settings Steps are always shown. */
 enum class Card(val label: String) {
     ACTIVITY("Distance, calories, workout time"),
     SLEEP("Sleep"),
@@ -13,8 +13,6 @@ enum class Card(val label: String) {
     HRV("Heart rate variability"),
     INTAKE("Water and food"),
     WEIGHT("Weight and height"),
-    WEEK("Weekly summary"),
-    CHART("Week and month chart"),
     WORKOUTS("Workouts"),
     STOPPED("Warning when an app stops sharing"),
 }
@@ -71,7 +69,7 @@ class Prefs(context: Context) {
         get() = p.getString("phonesteps.problem", null)?.let { n -> PhoneStepsProblem.entries.firstOrNull { it.name == n } }
         set(v) = p.edit().putString("phonesteps.problem", v?.name).apply()
 
-    /** Cards hidden from the day screen (Settings → Today screen). */
+    /** Cards hidden from the day screen (Settings → Cards). */
     var hidden: Set<Card>
         get() = parseHidden(p.getStringSet("hidden.cards", null))
         set(v) = p.edit().putStringSet("hidden.cards", v.map { it.name }.toSet()).apply()

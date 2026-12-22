@@ -1,6 +1,6 @@
-// This week against the week before: steps, walks, sleep and weight. Pure, unit tested.
-// Fair by design: only finished days count, a week in progress is compared with the same
-// weekdays of the week before, averages are per day that has data, and missing data stays
+// A week or month against the one before: steps, walks, sleep and weight. Pure, unit tested.
+// Fair by design: only finished days count, a week (or month) in progress is compared with
+// the same days of the one before, averages are per day that has data, and missing data stays
 // missing (never a zero, never a drop).
 package app.openhealth.data
 
@@ -8,28 +8,31 @@ import androidx.health.connect.client.records.ExerciseSessionRecord as E
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 
-/** Days read for the report: this week and the two before it, however far into the week it is. */
-const val WEEK_REPORT_DAYS = 21L
-
-/** The finished days of a week (oldest first) and the same weekdays one week earlier. */
+/** The finished days of a week or month (oldest first) and the days they are compared with. */
 data class WeekSpan(val days: List<LocalDate>, val before: List<LocalDate>)
 
-/** This Monday-to-Sunday week so far, without [today] (it isn't over); null on a Monday. */
-fun thisWeek(today: LocalDate): WeekSpan? {
-    val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    return span(monday, ChronoUnit.DAYS.between(monday, today)).takeIf { it.days.isNotEmpty() }
+fun mondayOf(d: LocalDate): LocalDate = d.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+/** The week from [monday] without [today] or later (not over yet), against the same weekdays a week earlier. */
+fun weekSpan(monday: LocalDate, today: LocalDate): WeekSpan {
+    val days = (0L..6L).map { monday.plusDays(it) }.filter { it.isBefore(today) }
+    return WeekSpan(days, days.map { it.minusDays(7) })
 }
 
-/** The last whole Monday-to-Sunday week. */
-fun lastWeek(today: LocalDate): WeekSpan =
-    span(today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(1), 7)
-
-private fun span(first: LocalDate, n: Long) =
-    WeekSpan((0 until n).map { first.plusDays(it) }, (0 until n).map { first.plusDays(it - 7) })
+/**
+ * [month] without [today] or later. A whole month is compared with the whole month before; one in
+ * progress with the same dates of the month before (as far as that month has them).
+ */
+fun monthSpan(month: YearMonth, today: LocalDate): WeekSpan {
+    val days = (1..month.lengthOfMonth()).map { month.atDay(it) }.filter { it.isBefore(today) }
+    val prev = month.minusMonths(1)
+    val n = if (days.size == month.lengthOfMonth()) prev.lengthOfMonth() else minOf(days.size, prev.lengthOfMonth())
+    return WeekSpan(days, (1..n).map { prev.atDay(it) })
+}
 
 data class WalkSpan(val start: Instant, val end: Instant)
 
@@ -56,7 +59,7 @@ fun nights(sessions: List<SleepSpan>, zone: ZoneId): Map<LocalDate, Long> =
 /** What the report needs beyond the steps and weight the app already has; null = not allowed or not read. */
 data class WeekReads(val walks: List<WalkSpan>?, val nights: Map<LocalDate, Long>?)
 
-/** One line of the card, ready to show. [now] or [before] is null when there's no data for it. */
+/** One line of the comparison, ready to show. [now] or [before] is null when there's no data for it. */
 data class WeekRow(
     val label: String,
     val now: String?,
@@ -75,16 +78,15 @@ private fun signed(diff: Long, fmt: (Long) -> String): String = when {
     else -> "same"
 }
 
-private fun coverage(now: Int, before: Int, of: Int, unit: String): String? = when {
-    now in 1 until of && before in 1 until of -> "Data for $now of $of $unit, $before of $of before"
+private fun coverage(now: Int, before: Int, of: Int, ofBefore: Int, unit: String): String? = when {
+    now in 1 until of && before in 1 until ofBefore -> "Data for $now of $of $unit, $before of $ofBefore before"
     now in 1 until of -> "Data for $now of $of $unit"
-    before in 1 until of -> "Data for $before of $of $unit before"
+    before in 1 until ofBefore -> "Data for $before of $ofBefore $unit before"
     else -> null
 }
 
 /** The rows with something to show; a row empty in both weeks is left out. */
 fun weekRows(w: WeekSpan, history: List<DaySteps>, reads: WeekReads?, weights: List<WeightPoint>, pounds: Boolean, zone: ZoneId): List<WeekRow> {
-    val n = w.days.size
     fun averages(byDay: Map<LocalDate, Long>, label: String, unit: String, fmt: (Long) -> String): WeekRow? {
         val a = w.days.mapNotNull { byDay[it] }
         val b = w.before.mapNotNull { byDay[it] }
@@ -92,7 +94,7 @@ fun weekRows(w: WeekSpan, history: List<DaySteps>, reads: WeekReads?, weights: L
         val now = if (a.isEmpty()) null else Math.round(a.average())
         val before = if (b.isEmpty()) null else Math.round(b.average())
         return WeekRow(label, now?.let(fmt), before?.let(fmt), if (now != null && before != null) signed(now - before, fmt) else null,
-            coverage = coverage(a.size, b.size, n, unit))
+            coverage = coverage(a.size, b.size, w.days.size, w.before.size, unit))
     }
     // A day without steps in Health Connect reads as 0: nothing recorded, not a day in bed.
     val steps = averages(history.filter { it.steps > 0 }.associate { it.date to it.steps }, "Steps a day", "days", ::fmtInt)

@@ -95,8 +95,8 @@ class AppState {
     var height by mutableStateOf<app.openhealth.data.Height?>(null)
     /** Heart rate variability trend, when a watch app shares it. */
     var hrv by mutableStateOf<app.openhealth.data.Hrv?>(null)
-    /** Walks and nights for the weekly summary; null until read. */
-    var week by mutableStateOf<app.openhealth.data.WeekReads?>(null)
+    /** Walks and nights for the weeks and months opened so far. */
+    val spans = mutableStateMapOf<app.openhealth.data.WeekSpan, app.openhealth.data.WeekReads>()
     /** Apps that stopped sharing a kind of data, dismissed or not. */
     var stopped by mutableStateOf<List<app.openhealth.data.Stopped>>(emptyList())
     var dismissedStops by mutableStateOf<Set<String>>(emptySet())
@@ -131,10 +131,8 @@ private object Reads {
     /** When weight and height were last read (elapsedRealtime), null = read them next time. */
     var profileAt: Long? = null
     var hrv: app.openhealth.data.HrvRead? = null
-    var week: app.openhealth.data.WeekReads? = null
-    /** When and on which day the weekly summary's walks and nights were read. */
-    var weekAt: Long? = null
-    var weekOn: LocalDate? = null
+    /** Walks and nights per week or month, and when they were read. */
+    val spans = mutableMapOf<app.openhealth.data.WeekSpan, Pair<app.openhealth.data.WeekReads, Long?>>()
     var stopped: List<app.openhealth.data.Stopped> = emptyList()
     var stoppedAt: Long? = null
     var stoppedOn: LocalDate? = null
@@ -286,6 +284,7 @@ class MainActivity : ComponentActivity() {
                     override fun connect() = askAccess.launch(repo.permissions())
                     override fun refresh() { state.pulling = true; reload(force = true) }
                     override suspend fun loadDay(date: LocalDate) = this@MainActivity.loadDay(date)
+                    override suspend fun loadSpan(span: app.openhealth.data.WeekSpan) = this@MainActivity.loadSpan(span)
                     override suspend fun inventory(): List<app.openhealth.data.TypeStatus>? = runCatching { repo.inventory() }
                         .onSuccess { l -> log.add("hc.check", "allowed" to l.count { it.allowed }, "withData" to l.count { it.newest != null },
                             "empty" to l.filter { it.allowed && it.newest == null }.joinToString("/") { it.name.replace(" ", "") },
@@ -353,8 +352,8 @@ class MainActivity : ComponentActivity() {
                         prefs.hidden = if (shown) prefs.hidden - card else prefs.hidden + card
                         log.add("card.set", "card" to card.name, "shown" to shown)
                         state.settings = readSettings()
-                        // These two aren't read while hidden.
-                        if (shown && (card == app.openhealth.data.Card.WEEK || card == app.openhealth.data.Card.STOPPED)) reload()
+                        // Not read while hidden.
+                        if (shown && card == app.openhealth.data.Card.STOPPED) reload()
                     }
                     override fun dismissStopped(stops: List<app.openhealth.data.Stopped>) {
                         val keep = app.openhealth.data.keepDismissed(prefs.dismissedStops, LocalDate.now()) + stops.map { it.key }
@@ -420,12 +419,13 @@ class MainActivity : ComponentActivity() {
             if (!HealthRepo.hasAccess(g)) { state.access = Access.Needed; return }
             state.watchMissing = !g.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
             // Different grants can mean different data: read everything again.
-            if (Reads.granted != g) { Reads.granted = g; Reads.historyOn = null; Reads.profileAt = null; Reads.hrv = null; Reads.weekAt = null; Reads.stoppedAt = null }
+            if (Reads.granted != g) { Reads.granted = g; Reads.historyOn = null; Reads.profileAt = null; Reads.hrv = null; Reads.spans.clear(); state.spans.clear(); Reads.stoppedAt = null }
+            // A pull reads the open week or month again too (it follows from updatedAt).
+            if (force) Reads.spans.replaceAll { _, (r, _) -> r to null }
             // A new screen (after a rotation, say) starts from what this process already read.
             if (state.history.isEmpty()) state.history = Reads.history
             if (!state.bodyKnown && Reads.profileAt != null) { state.body = Reads.body; state.height = Reads.height; state.bodyKnown = true }
             if (state.hrv == null) state.hrv = Reads.hrv?.hrv
-            if (state.week == null) state.week = Reads.week
             if (state.stopped.isEmpty()) state.stopped = Reads.stopped
             // Show the day screen at once; today is read first, then the rest side by side.
             state.access = Access.Ready
@@ -458,7 +458,6 @@ class MainActivity : ComponentActivity() {
                 }
                 // HRV: days that are over are kept; only newer readings are read.
                 launch { optional("hc.hrverror") { repo.hrv(g, Reads.hrv) }.onSuccess { Reads.hrv = it; state.hrv = it?.hrv } }
-                launch { readWeek(g, force) }
             }
             // Last, and on its own: neither the screen nor the refresh spinner waits for it.
             if (stoppedJob?.isActive != true) stoppedJob = lifecycleScope.launch { readStopped(g, force) }
@@ -472,15 +471,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Walks and nights for the weekly summary: finished days hardly change, so at most hourly. */
-    private suspend fun readWeek(g: Set<String>, force: Boolean) {
-        if (!state.settings.shows(app.openhealth.data.Card.WEEK)) return
-        val day = LocalDate.now(); val at = SystemClock.elapsedRealtime()
-        if (!force && Reads.weekOn == day && !due(Reads.weekAt, at, PROFILE_MAX_AGE_MS)) return
-        optional("hc.weekerror") { repo.week(g) }.onSuccess {
-            Reads.week = it; Reads.weekAt = at; Reads.weekOn = day; state.week = it
-            log.add("hc.week", "ms" to SystemClock.elapsedRealtime() - at)
-        }.onFailure { if (state.week == null) state.week = app.openhealth.data.WeekReads(null, null) } // steps and weight still show
+    /** Walks and nights for a week or month, when its tab shows it: finished days hardly change, so at most hourly. */
+    private suspend fun loadSpan(span: app.openhealth.data.WeekSpan) {
+        if (span.days.isEmpty()) return // nothing is over yet
+        val known = Reads.spans[span]
+        if (known != null && span !in state.spans) state.spans[span] = known.first
+        val at = SystemClock.elapsedRealtime()
+        if (known != null && !due(known.second, at, PROFILE_MAX_AGE_MS)) return
+        optional("hc.spanerror") { repo.span(span, granted) }.onSuccess {
+            Reads.spans[span] = it to at; state.spans[span] = it
+            log.add("hc.span", "ms" to SystemClock.elapsedRealtime() - at, "days" to span.days.size)
+        }.onFailure { if (span !in state.spans) state.spans[span] = app.openhealth.data.WeekReads(null, null) } // steps and weight still show
     }
 
     private var stoppedJob: kotlinx.coroutines.Job? = null
@@ -547,6 +548,8 @@ interface Actions {
     fun refresh()
     /** Read [date] if it isn't cached or went stale; the cached page stays shown meanwhile. */
     suspend fun loadDay(date: LocalDate)
+    /** Read a week's or month's walks and nights (into [AppState.spans]) unless that was done lately. */
+    suspend fun loadSpan(span: app.openhealth.data.WeekSpan)
     suspend fun workoutStats(w: Workout): WorkoutStats?
     /** What Health Connect holds per data type (null if it couldn't be read). */
     suspend fun inventory(): List<app.openhealth.data.TypeStatus>?

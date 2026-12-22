@@ -56,8 +56,11 @@ sources by its priority list.
 - [x] Goals and gentle reminders (local notifications only): Settings → Evening reminder, off by default; one notification at the chosen time only when the step goal isn't reached (with "about N minutes of walking"), set again after a restart
 - [x] Home-screen widget: today's steps
 - [x] Weekly summary on Today (2026-12-22): steps a day, walks, sleep a night and average weight; This week / Last week. Only finished days count, a week in progress is compared with the same weekdays of the week before, and missing days are left out instead of counted as zero. A walk recorded by two apps counts once
+- [x] Two sections (2026-12-22): **Workouts** (steps, sources, workouts) by Day, Week or Month, going back a year by arrows or swipe, each week and month compared with the one before; **Health** (water, food, weight, sleep, heart) day by day, with sleep and weight against the week before
+- [x] Distance next to the steps on Day, Week and Month (2026-12-22): worked out from the steps and your height ("≈"), because phone steps come without a distance; the Distance tile is what apps recorded
+- [x] Week and month steps match the day page (2026-12-22): they were added up by each record's own local time, so records saved with another time zone landed on another day
 - [x] Warning when an app stops sharing (2026-12-22): steps, heart rate, sleep, blood oxygen, workouts and weight, judged by that app's own rhythm over 60 days (daily data after two empty days, workouts and weight after at least two weeks). Dismiss per stop; also marked in What's in Health Connect. In the app only, no notifications, no new permissions
-  - [ ] Phone check: the weekly numbers look right against the day pages and Samsung Health; no false warning for OpenPad or a source that only writes now and then; Today still opens as fast (log: `hc.week`, `hc.stopped` ms)
+  - [ ] Phone check: the weekly numbers look right against the day pages and Samsung Health; no false warning for OpenPad or a source that only writes now and then; Today still opens as fast (log: `hc.span`, `hc.stopped` ms)
 
 ## Not doing
 - Cloud sync, accounts, social/challenges, "AI" insights, ads, third-party SDKs

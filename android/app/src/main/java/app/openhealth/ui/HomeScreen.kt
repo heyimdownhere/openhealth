@@ -1,5 +1,6 @@
-// The day view: swipe sideways between days (or tap a bar in the week chart),
-// pull down to refresh. Steps are counted once across all sources by Health Connect.
+// Two sections: Workouts (steps and workouts by day, week or month) and Health (food, water, weight,
+// sleep, heart). Swipe sideways (or use the arrows) for earlier ones; tap a
+// day in Week or Month to open it; pull down to refresh. Steps are counted once across all sources by Health Connect.
 package app.openhealth.ui
 
 import android.view.HapticFeedbackConstants
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,7 +71,6 @@ import app.openhealth.data.REMINDER_RANGE
 import app.openhealth.data.REMINDER_STEP
 import app.openhealth.data.ThemeChoice
 import app.openhealth.data.Workout
-import app.openhealth.data.average
 import app.openhealth.data.fmtAgo
 import app.openhealth.data.fmtDistance
 import app.openhealth.data.fmtInt
@@ -77,12 +78,13 @@ import app.openhealth.data.fmtMinutes
 import app.openhealth.data.fmtPace
 import app.openhealth.data.shownWith
 import app.openhealth.data.streak
-import app.openhealth.data.weekEnding
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -102,10 +104,10 @@ fun HomeScreen(state: AppState, actions: Actions) {
     }
     Column(Modifier.fillMaxSize().background(pal.bg).safeDrawingPadding()) {
         if (state.access != Access.Ready) {
-            Header("Today", LocalDate.now().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)), null, null) { showSettings = true }
+            Header("Today", LocalDate.now().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)), null, null, "day") { showSettings = true }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { NotReady(state.access, actions) }
         } else {
-            Days(state, actions) { showSettings = true }
+            Tabs(state, actions) { showSettings = true }
         }
     }
     if (showSettings) SettingsSheet(state, actions) { showSettings = false }
@@ -131,7 +133,7 @@ private fun NotReady(access: Access, actions: Actions) {
 
 /** The day's header with "Updated x min ago" (for today): its 30-second tick recomposes only this. */
 @Composable
-private fun DayHeader(title: String, date: LocalDate, updatedAt: Instant?, onPrev: (() -> Unit)?, onNext: (() -> Unit)?, onSettings: () -> Unit) {
+private fun DayHeader(title: String, date: LocalDate, updatedAt: Instant?, onPrev: (() -> Unit)?, onNext: (() -> Unit)?) {
     val now by produceState(Instant.now(), updatedAt) {
         value = Instant.now()
         if (updatedAt != null) while (true) { delay(30_000); value = Instant.now() }
@@ -140,111 +142,218 @@ private fun DayHeader(title: String, date: LocalDate, updatedAt: Instant?, onPre
         append(date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)))
         updatedAt?.let { append(" · Updated ${fmtAgo(Duration.between(it, now).seconds)}") }
     }
-    Header(title, subtitle, onPrev, onNext, onSettings)
+    Header(title, subtitle, onPrev, onNext, "day")
 }
 
 @Composable
-private fun Header(title: String, subtitle: String, onPrev: (() -> Unit)?, onNext: (() -> Unit)?, onSettings: () -> Unit) {
+private fun Header(title: String, subtitle: String, onPrev: (() -> Unit)?, onNext: (() -> Unit)?, unit: String, onSettings: (() -> Unit)? = null) {
     val pal = LocalPal.current
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        if (onPrev != null) IconText("‹", "Previous day", onPrev)
+        if (onPrev != null) IconText("‹", "Previous $unit", onPrev)
         Column(Modifier.weight(1f).padding(horizontal = if (onPrev != null) 4.dp else 8.dp)) {
             Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = pal.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (onNext != null) IconText("›", "Next day", onNext)
-        IconText("⚙", "Settings", onSettings)
+        if (onNext != null) IconText("›", "Next $unit", onNext)
+        if (onSettings != null) IconText("⚙", "Settings", onSettings)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class Section(val label: String) { WORKOUTS("Workouts"), HEALTH("Health") }
+private enum class Tab(val label: String) { DAY("Day"), WEEK("Week"), MONTH("Month") }
+
+/** Weeks and months to look back on: each has its steps, and all but the oldest month one to compare with. */
+private const val WEEKS = 51
+private const val MONTHS = 12
+
+/** The sections and tabs with their header. Day and Health show the same day; Week and Month keep their own place. */
 @Composable
-private fun Days(state: AppState, actions: Actions, onSettings: () -> Unit) {
-    val pal = LocalPal.current
+private fun Tabs(state: AppState, actions: Actions, onSettings: () -> Unit) {
     val today = remember(state.updatedAt) { LocalDate.now() }
-    val last = HISTORY_DAYS - 1
-    val pager = rememberPagerState(initialPage = last) { HISTORY_DAYS }
     val scope = rememberCoroutineScope()
-    fun dateOf(page: Int): LocalDate = today.minusDays((last - page).toLong())
-    fun go(date: LocalDate) {
-        val page = (last - Duration.between(date.atStartOfDay(), today.atStartOfDay()).toDays()).toInt().coerceIn(0, last)
-        scope.launch { pager.animateScrollToPage(page) }
+    var picked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(Tab.DAY) }
+    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(Section.WORKOUTS) }
+    val health = section == Section.HEALTH
+    val tab = if (health) Tab.DAY else picked // Health goes day by day
+    val days = rememberPagerState(initialPage = HISTORY_DAYS - 1) { HISTORY_DAYS }
+    val weeks = rememberPagerState(initialPage = WEEKS - 1) { WEEKS }
+    val months = rememberPagerState(initialPage = MONTHS - 1) { MONTHS }
+    val pager = when (tab) { Tab.WEEK -> weeks; Tab.MONTH -> months; else -> days }
+    fun back(p: PagerState, page: Int) = (p.pageCount - 1 - page).toLong()
+    fun dateOf(page: Int): LocalDate = today.minusDays(back(days, page))
+    fun mondayOf(page: Int): LocalDate = app.openhealth.data.mondayOf(today).minusWeeks(back(weeks, page))
+    fun monthOf(page: Int): YearMonth = YearMonth.from(today).minusMonths(back(months, page))
+    fun open(date: LocalDate) {
+        picked = Tab.DAY
+        scope.launch { days.scrollToPage((days.pageCount - 1 - ChronoUnit.DAYS.between(date, today)).toInt().coerceIn(0, days.pageCount - 1)) }
     }
-    val selected = dateOf(pager.currentPage)
+    androidx.activity.compose.BackHandler(enabled = health || tab != Tab.DAY) { if (health) section = Section.WORKOUTS else picked = Tab.DAY }
     // Once the day the pager settled on is in, read the day before it too, so swiping back is instant.
-    LaunchedEffect(pager.settledPage) {
-        val page = pager.settledPage
+    LaunchedEffect(days.settledPage) {
+        val page = days.settledPage
         if (page == 0) return@LaunchedEffect
         val date = dateOf(page)
         snapshotFlow { state.days[date] != null }.first { it }
         actions.loadDay(date.minusDays(1))
     }
-    var month by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    val title = when (selected) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
-        else -> selected.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+
+    val n = back(pager, pager.currentPage)
+    val unit = when (tab) { Tab.WEEK -> "week"; Tab.MONTH -> "month"; else -> "day" }
+    val prev = if (pager.currentPage > 0) ({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }; Unit }) else null
+    val next = if (n > 0) ({ scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }; Unit }) else null
+    // Sections always come first, then the tabs inside one, then which day, week or month it is.
+    SectionTabs(section, onSettings) { section = it }
+    if (!health) Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp)) { Segmented(Tab.entries.map { it to it.label }, picked) { picked = it } }
+    when (tab) {
+        Tab.WEEK -> {
+            val m = mondayOf(weeks.currentPage)
+            val range = "${m.format(MONTH_DAY)} – ${m.plusDays(6).format(MONTH_DAY)}"
+            Header(when (n) { 0L -> "This week"; 1L -> "Last week"; else -> "$n weeks ago" }, range, prev, next, unit)
+        }
+        Tab.MONTH -> {
+            val m = monthOf(months.currentPage)
+            Header(m.month.getDisplayName(TextStyle.FULL, Locale.getDefault()), "${m.year}" + if (n == 0L) " · so far" else "", prev, next, unit)
+        }
+        else -> {
+            val d = dateOf(days.currentPage)
+            val title = when (n) { 0L -> "Today"; 1L -> "Yesterday"; else -> d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault()) }
+            DayHeader(title, d, if (n == 0L) state.updatedAt else null, prev, next)
+        }
     }
-    DayHeader(title, selected, if (selected == today) state.updatedAt else null,
-        onPrev = if (pager.currentPage > 0) ({ go(selected.minusDays(1)) }) else null,
-        onNext = if (selected != today) ({ go(selected.plusDays(1)) }) else null,
-        onSettings = onSettings)
+    val backTo = when (tab) { Tab.WEEK -> "Back to this week ›"; Tab.MONTH -> "Back to this month ›"; else -> "Back to today ›" }
+    when (tab) {
+        Tab.WEEK -> Pages(weeks, state, actions, backTo) { page ->
+            WeekPage(mondayOf(page), today, state, actions, ::open)
+        }
+        Tab.MONTH -> Pages(months, state, actions, backTo) { page ->
+            MonthPage(monthOf(page), today, compare = page > 0, state, actions, ::open)
+        }
+        else -> Pages(days, state, actions, backTo) { page ->
+            val date = dateOf(page)
+            // Reads the day if it isn't cached or went stale at the last refresh (the shown page stays).
+            LaunchedEffect(date, state.updatedAt) { actions.loadDay(date) }
+            val v = state.days[date]
+            when {
+                v != null && health -> HealthPage(v, date == today, today, state, actions)
+                v != null -> DayContent(v, date == today, state, actions)
+                state.failedDays[date] != null -> {
+                    Hint("Couldn't read this day: ${state.failedDays[date]}")
+                    PadButton("Try again", actions::refresh, Modifier.fillMaxWidth())
+                }
+                else -> Hint("Reading Health Connect…")
+            }
+        }
+    }
+}
+
+/** Workouts or Health: the two halves of the app, underlined like Android's own tabs. */
+@Composable
+private fun SectionTabs(selected: Section, onSettings: () -> Unit, onPick: (Section) -> Unit) {
+    val pal = LocalPal.current
+    val tap = rememberTap()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Section.entries.forEach { t ->
+            val sel = t == selected
+            Column(Modifier.weight(1f).clickable(role = Role.Tab) { tap(); onPick(t) }
+                .semantics(mergeDescendants = true) { contentDescription = t.label + if (sel) ", selected" else "" },
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.height(45.dp), contentAlignment = Alignment.Center) {
+                    Text(t.label, fontSize = 17.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) pal.text else pal.dim)
+                }
+                Box(Modifier.fillMaxWidth().height(3.dp).background(if (sel) pal.accent else pal.line))
+            }
+        }
+        IconText("⚙", "Settings", onSettings)
+    }
+}
+
+private val MONTH_DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d")
+
+/** Pages to swipe between, each scrolling and pulling to refresh, with a way back to the newest one. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Pages(pager: PagerState, state: AppState, actions: Actions, backTo: String, content: @Composable ColumnScope.(Int) -> Unit) {
+    val pal = LocalPal.current
+    val scope = rememberCoroutineScope()
+    val last = pager.pageCount - 1
     Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(isRefreshing = state.pulling, onRefresh = actions::refresh, modifier = Modifier.fillMaxSize()) {
-            HorizontalPager(pager, Modifier.fillMaxSize(), key = { dateOf(it).toString() }) { page ->
-                val date = dateOf(page)
-                // Reads the day if it isn't cached or went stale at the last refresh (the shown page stays).
-                LaunchedEffect(date, state.updatedAt) { actions.loadDay(date) }
+            HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    val v = state.days[date]
-                    when {
-                        v != null -> DayContent(v, date == today, state, actions, ::go, month) { month = it }
-                        state.failedDays[date] != null -> {
-                            Hint("Couldn't read this day: ${state.failedDays[date]}")
-                            PadButton("Try again", actions::refresh, Modifier.fillMaxWidth())
-                        }
-                        else -> Hint("Reading Health Connect…")
-                    }
+                    content(page)
+                    Spacer(Modifier.height(72.dp)) // room for the "Back to" button
                 }
             }
         }
-        if (selected != today) {
-            PadButton("Back to today ›", { go(today) }, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+        if (pager.currentPage != last) {
+            PadButton(backTo, { scope.launch { pager.animateScrollToPage(last) } }, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
                 bg = pal.accent, fg = pal.onAccent, radius = 26.dp)
         }
     }
 }
 
+/** One Monday-to-Sunday week: its steps, a bar per day, and steps and walks against the week before. */
 @Composable
-private fun ColumnScope.DayContent(
-    v: DayView, isToday: Boolean, state: AppState, actions: Actions, go: (LocalDate) -> Unit,
-    month: Boolean, setMonth: (Boolean) -> Unit,
-) {
-    val s = state.settings
-    val d = v.day
-    val warn = if (isToday && s.shows(Card.STOPPED)) remember(state.stopped, state.dismissedStops, s.hidden) {
-        app.openhealth.data.toWarn(state.stopped.filter { it.kind.shownWith(s.hidden) }, state.dismissedStops)
-    } else emptyList()
-    // The stopped card says the same and more when Samsung Health's steps have been gone for days.
-    val samsungStopped = warn.any { (name, l) -> name == app.openhealth.data.sourceName(SAMSUNG) && l.any { it.kind == app.openhealth.data.Kind.STEPS } }
-    if (isToday && state.samsungInstalled && !samsungStopped && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
-    StepsCard(d, s.goal)
-    Sources(d, actions)
-    warn.forEach { (name, stops) -> StoppedCard(name, stops, state, actions) }
-    // Same height for all three tiles, whichever has the extra line.
-    if (s.shows(Card.ACTIVITY)) Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", null, Modifier.weight(1f))
-        Tile("ACTIVE CAL", d.activeKcal?.let { fmtInt(Math.round(it)) } ?: "–", "kcal",
-            d.totalKcal?.let { "${fmtInt(Math.round(it))} total" }, Modifier.weight(1f))
-        Tile("WORKOUTS", fmtMinutes(d.workoutMinutes ?: 0), null, null, Modifier.weight(1f))
+private fun WeekPage(monday: LocalDate, today: LocalDate, state: AppState, actions: Actions, open: (LocalDate) -> Unit) {
+    if (state.history.isEmpty()) return Hint("Reading Health Connect…")
+    val goal = state.settings.goal
+    val week = remember(state.history, monday) {
+        val by = state.history.associate { it.date to it.steps }
+        (0L..6L).map { monday.plusDays(it) }.map { DaySteps(it, by[it] ?: 0) }
     }
-    if (s.shows(Card.SLEEP)) v.vitals.sleep?.let { SleepCard(it) }
-    if (s.shows(Card.HEART)) v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
-    if (s.shows(Card.HEART) && v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
-    if (isToday && s.shows(Card.HRV)) state.hrv?.let { HrvCard(it) }
-    // Log water and food today; other days show what was logged, if anything.
-    if (s.shows(Card.INTAKE) && (isToday || v.intake?.isEmpty == false)) IntakeCard(v.intake, isToday, s.miles, actions)
+    PeriodSteps(week, state, today)
+    Week(week, goal, today, open)
+    if (!today.isBefore(monday) && !today.isAfter(monday.plusDays(6))) {
+        val st = streak(state.history, goal, today)
+        if (st > 1) Text("Goal reached $st days in a row", color = LocalPal.current.dim, fontSize = 14.sp)
+    }
+    Compared(app.openhealth.data.weekSpan(monday, today), 7, "week", state, actions)
+}
+
+/** One month: its steps, a calendar shaded by steps, and the month against the one before. */
+@Composable
+private fun MonthPage(month: YearMonth, today: LocalDate, compare: Boolean, state: AppState, actions: Actions, open: (LocalDate) -> Unit) {
+    if (state.history.isEmpty()) return Hint("Reading Health Connect…")
+    val goal = state.settings.goal
+    PeriodSteps(remember(state.history, month) { state.history.filter { YearMonth.from(it.date) == month } }, state, today)
+    Month(state.history, goal, month, today, open)
+    // The oldest month has nothing before it to compare with.
+    if (compare) Compared(app.openhealth.data.monthSpan(month, today), month.lengthOfMonth(), "month", state, actions)
+}
+
+/** The total steps of a week or month, and how often the goal was reached. */
+@Composable
+private fun PeriodSteps(days: List<DaySteps>, state: AppState, today: LocalDate) {
+    val pal = LocalPal.current
+    val goal = state.settings.goal
+    val past = days.filter { !it.date.isAfter(today) }
+    val total = past.sumOf { it.steps }
+    Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Label("STEPS")
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(fmtInt(total), style = Numbers, fontSize = 44.sp, lineHeight = 48.sp, maxLines = 1)
+            Text(app.openhealth.data.fmtStepsDistance(total, state.height?.meters, state.settings.miles), fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(start = 12.dp, bottom = 6.dp))
+        }
+        Text("Goal reached on ${past.count { it.steps >= goal }} of ${past.size} ${if (past.size == 1) "day" else "days"}", color = pal.dim, fontSize = 14.sp)
+    }
+}
+
+/** Everything that isn't a workout, for one day: water and food, weight, sleep, heart. */
+@Composable
+private fun ColumnScope.HealthPage(v: DayView, isToday: Boolean, today: LocalDate, state: AppState, actions: Actions) {
+    val s = state.settings
+    val pal = LocalPal.current
+    if (isToday) warnings(state).filter { !it.kind.workout }.let { l -> StoppedCards(l, state, actions) }
+    if (s.shows(Card.INTAKE)) {
+        val i = v.intake
+        if (isToday || i?.isEmpty == false) {
+            WaterCard(i, isToday, s.miles, actions)
+            FoodCard(i, isToday, actions)
+            if (isToday && i == null) Text("Water and food are saved in Health Connect on this phone, so your other apps can use them too.", color = pal.dim, fontSize = 13.sp)
+        } else Hint("No water or food logged this day.")
+    }
     if (isToday && s.shows(Card.WEIGHT)) {
         var editProfile by remember { mutableStateOf(false) }
         val b = state.body
@@ -252,25 +361,64 @@ private fun ColumnScope.DayContent(
         else if (state.bodyKnown) ProfilePrompt { editProfile = true }
         if (editProfile) ProfileSheet(state, actions) { editProfile = false }
     }
+    if (s.shows(Card.SLEEP)) v.vitals.sleep?.let { SleepCard(it) }
+    if (s.shows(Card.HEART)) v.vitals.heart?.let { HeartCard(it, v.vitals.spo2) }
+    if (s.shows(Card.HEART) && v.vitals.heart == null && v.vitals.spo2 != null) Tile("BLOOD OXYGEN", "%.0f".format(v.vitals.spo2), "%", null, Modifier.fillMaxWidth())
+    if (isToday && s.shows(Card.HRV)) state.hrv?.let { HrvCard(it) }
     // Watch prompts only matter if some watch card is still shown.
     val watchCards = s.shows(Card.SLEEP) || s.shows(Card.HEART) || s.shows(Card.HRV)
     if (watchCards && state.watchMissing) WatchCard(actions)
     if (watchCards && isToday && !state.watchMissing && v.vitals == app.openhealth.data.Vitals(null, null, null))
         Text("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.",
-            color = LocalPal.current.dim, fontSize = 13.sp)
-    if (isToday && s.shows(Card.WEEK) && state.history.isNotEmpty()) state.week?.let { WeekCard(state, it) }
-    if (s.shows(Card.CHART) && state.history.isNotEmpty()) { // the year's steps arrive just after today's
-        Segmented(listOf(false to "Week", true to "Month"), month, setMonth)
-        if (month) {
-            Month(state.history, s.goal, d.date, go)
-        } else {
-            val week = weekEnding(state.history, d.date)
-            Week(week, s.goal, d.date, go)
-            WeekSummary(state.history, week, s.goal)
-        }
+            color = pal.dim, fontSize = 13.sp)
+    if (isToday) {
+        // On a Monday nothing of this week is over yet: show last week.
+        val monday = app.openhealth.data.mondayOf(today)
+        val now = app.openhealth.data.weekSpan(monday, today)
+        val thisWeek = now.days.isNotEmpty()
+        Compared(if (thisWeek) now else app.openhealth.data.weekSpan(monday.minusWeeks(1), today), 7, "week", state, actions, health = true,
+            title = if (thisWeek) "THIS WEEK AND THE ONE BEFORE" else "LAST WEEK AND THE ONE BEFORE")
+    }
+    if (listOf(Card.INTAKE, Card.WEIGHT, Card.SLEEP, Card.HEART, Card.HRV).none(s::shows)) Hint("All health cards are turned off. Turn them on in Settings.")
+}
+
+private val app.openhealth.data.Kind.workout get() = this == app.openhealth.data.Kind.STEPS || this == app.openhealth.data.Kind.WORKOUTS
+
+/** Stops to warn about: not dismissed, and not of a card that's turned off. */
+@Composable
+private fun warnings(state: AppState): List<app.openhealth.data.Stopped> {
+    val s = state.settings
+    return if (!s.shows(Card.STOPPED)) emptyList() else remember(state.stopped, state.dismissedStops, s.hidden) {
+        state.stopped.filter { it.kind.shownWith(s.hidden) && it.key !in state.dismissedStops }
+    }
+}
+
+@Composable
+private fun StoppedCards(l: List<app.openhealth.data.Stopped>, state: AppState, actions: Actions) =
+    app.openhealth.data.toWarn(l, emptySet()).forEach { (name, stops) -> StoppedCard(name, stops, state, actions) }
+
+/** One day's steps, where they came from, and its workouts. */
+@Composable
+private fun ColumnScope.DayContent(
+    v: DayView, isToday: Boolean, state: AppState, actions: Actions,
+) {
+    val s = state.settings
+    val d = v.day
+    val warn = if (isToday) warnings(state).filter { it.kind.workout } else emptyList()
+    // The stopped card says the same and more when Samsung Health's steps have been gone for days.
+    val samsungStopped = warn.any { it.source == app.openhealth.data.sourceName(SAMSUNG) && it.kind == app.openhealth.data.Kind.STEPS }
+    if (isToday && state.samsungInstalled && !samsungStopped && d.sources.none { it.pkg == SAMSUNG }) SamsungCard(actions)
+    StepsCard(d, s.goal, app.openhealth.data.fmtStepsDistance(d.steps, state.height?.meters, s.miles))
+    Sources(d, actions)
+    StoppedCards(warn, state, actions)
+    // Same height for all three tiles, whichever has the extra line.
+    if (s.shows(Card.ACTIVITY)) Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Tile("DISTANCE", fmtDistance(d.meters, s.miles), if (s.miles) "mi" else "km", "recorded", Modifier.weight(1f))
+        Tile("ACTIVE CAL", d.activeKcal?.let { fmtInt(Math.round(it)) } ?: "–", "kcal",
+            d.totalKcal?.let { "${fmtInt(Math.round(it))} total" }, Modifier.weight(1f))
+        Tile("WORKOUTS", fmtMinutes(d.workoutMinutes ?: 0), null, null, Modifier.weight(1f))
     }
     if (s.shows(Card.WORKOUTS)) Workouts(v.workouts, s, actions)
-    Spacer(Modifier.height(72.dp)) // room for "Back to today"
 }
 
 @Composable
@@ -299,18 +447,20 @@ private fun SamsungCard(actions: Actions) {
 }
 
 @Composable
-private fun StepsCard(d: DayData, goal: Int) {
+private fun StepsCard(d: DayData, goal: Int, far: String) {
     val pal = LocalPal.current
     val pct = if (goal > 0) (d.steps * 100 / goal).toInt() else 0
     val hit = d.steps >= goal
     Column(verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "${fmtInt(d.steps)} of ${fmtInt(goal.toLong())} steps, $pct percent" }) {
+        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "${fmtInt(d.steps)} of ${fmtInt(goal.toLong())} steps, $pct percent, $far" }) {
         Label("STEPS")
         Row(verticalAlignment = Alignment.Bottom) {
             Text(fmtInt(d.steps), style = Numbers, fontSize = 72.sp, lineHeight = 72.sp, letterSpacing = (-2).sp,
                 color = if (hit) pal.accent else pal.text)
-            Text("  / ${fmtInt(goal.toLong())} · $pct%", color = if (hit) pal.accent else pal.dim, fontSize = 17.sp,
-                modifier = Modifier.padding(bottom = 10.dp))
+            Column(Modifier.padding(start = 10.dp, bottom = 10.dp)) {
+                Text(far, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text("/ ${fmtInt(goal.toLong())} · $pct%", color = if (hit) pal.accent else pal.dim, fontSize = 17.sp, maxLines = 1)
+            }
         }
         Bar(d.steps.toFloat() / goal, height = 12)
     }
@@ -368,24 +518,24 @@ private fun short(n: Long): String = when {
     else -> "${n / 1000}k"
 }
 
-/** Seven bars ending on the shown day, a dashed goal line, tap a bar to open that day. */
+/** A bar per day from Monday to Sunday, a dashed goal line, tap a bar to open that day. */
 @Composable
-private fun Week(days: List<DaySteps>, goal: Int, selected: LocalDate, onPick: (LocalDate) -> Unit) {
+private fun Week(days: List<DaySteps>, goal: Int, today: LocalDate, onPick: (LocalDate) -> Unit) {
     val pal = LocalPal.current
     val top = maxOf(goal.toLong(), days.maxOfOrNull { it.steps } ?: 0L).coerceAtLeast(1)
     val tap = rememberTap()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label("7 DAYS")
         Box(Modifier.fillMaxWidth().height(120.dp)) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 days.forEach { d ->
-                    val sel = d.date == selected
+                    val sel = d.date == today
+                    val future = d.date.isAfter(today)
                     val hit = d.steps >= goal
-                    Box(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button) { tap(); onPick(d.date) }
+                    Box(Modifier.weight(1f).fillMaxHeight().then(if (future) Modifier else Modifier.clickable(role = Role.Button) { tap(); onPick(d.date) })
                         .semantics(mergeDescendants = true) {
                             contentDescription = "${d.date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())}: ${fmtInt(d.steps)} steps"
                         }, contentAlignment = Alignment.BottomCenter) {
-                        Box(Modifier.fillMaxWidth().fillMaxHeight((d.steps.toFloat() / top).coerceIn(0.02f, 1f))
+                        if (!future) Box(Modifier.fillMaxWidth().fillMaxHeight((d.steps.toFloat() / top).coerceIn(0.02f, 1f))
                             .clip(RoundedCornerShape(6.dp))
                             .background(when { hit -> pal.accent; sel -> pal.dim; else -> pal.line }))
                     }
@@ -399,28 +549,15 @@ private fun Week(days: List<DaySteps>, goal: Int, selected: LocalDate, onPick: (
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             days.forEach { d ->
-                val sel = d.date == selected
+                val sel = d.date == today
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(d.date.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()), fontSize = 13.sp,
                         color = if (sel) pal.text else pal.dim, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
-                    Text(short(d.steps), fontSize = 11.sp, color = pal.dim)
+                    Text(if (d.date.isAfter(today)) "" else short(d.steps), fontSize = 11.sp, color = pal.dim)
                 }
             }
         }
     }
-}
-
-@Composable
-private fun WeekSummary(history: List<DaySteps>, week: List<DaySteps>, goal: Int) {
-    val pal = LocalPal.current
-    val today = LocalDate.now()
-    val st = streak(history, goal, today)
-    val avg = average(week, today)
-    val parts = buildList {
-        if (st > 0) add("$st-day goal streak")
-        if (avg != null) add("${fmtInt(avg)} a day on average")
-    }
-    if (parts.isNotEmpty()) Text(parts.joinToString(" · "), color = pal.dim, fontSize = 14.sp)
 }
 
 @Composable
@@ -542,13 +679,13 @@ private fun SettingsSheet(state: AppState, actions: Actions, onDismiss: () -> Un
     }
 }
 
-/** Settings → Today screen: a switch per card. Steps always stay. */
+/** Settings → Cards: a switch per card. Steps always stay. */
 @Composable
 private fun CardSettings(state: AppState, actions: Actions) {
     val s = state.settings
     val pal = LocalPal.current
-    Label("TODAY SCREEN")
-    Text("Choose which cards to show. Steps are always shown. Hidden cards keep their data (it's also left out of the weekly summary and warnings); turn them back on any time.",
+    Label("CARDS")
+    Text("Choose which cards to show. Steps are always shown. Hidden cards keep their data (it's also left out of the week and month comparisons and the warnings); turn them back on any time.",
         color = pal.dim, fontSize = 13.sp)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(pal.panel)) {
         Card.entries.forEach { c ->
@@ -763,15 +900,12 @@ private fun Stat(value: String, label: String) {
 
 /** The shown day's month as a calendar: filled days reached the goal, tinted days got part way. */
 @Composable
-private fun Month(history: List<DaySteps>, goal: Int, selected: LocalDate, onPick: (LocalDate) -> Unit) {
+private fun Month(history: List<DaySteps>, goal: Int, ym: YearMonth, today: LocalDate, onPick: (LocalDate) -> Unit) {
     val pal = LocalPal.current
-    val ym = java.time.YearMonth.from(selected)
     val by = remember(history) { history.associate { it.date to it.steps } }
-    val today = LocalDate.now()
     val cells = app.openhealth.data.monthGrid(ym)
     val tap = rememberTap()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label(ym.month.getDisplayName(TextStyle.FULL, Locale.getDefault()).uppercase() + " " + ym.year)
         Row { java.time.DayOfWeek.entries.forEach { Text(it.getDisplayName(TextStyle.NARROW, Locale.getDefault()), fontSize = 12.sp, color = pal.dim,
             modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
         cells.chunked(7).forEach { week ->
@@ -785,12 +919,12 @@ private fun Month(history: List<DaySteps>, goal: Int, selected: LocalDate, onPic
                             val hit = steps >= goal
                             val bg = when { future -> pal.bg; hit -> pal.accent; steps > 0 -> pal.accent.copy(alpha = 0.12f + 0.4f * (steps.toFloat() / goal).coerceAtMost(1f)); else -> pal.panel }
                             Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(bg)
-                                .then(if (d == selected) Modifier.background(pal.text.copy(alpha = 0.12f)) else Modifier)
+                                .then(if (d == today) Modifier.background(pal.text.copy(alpha = 0.12f)) else Modifier)
                                 .then(if (future) Modifier else Modifier.clickable(role = Role.Button) { tap(); onPick(d) })
                                 .semantics(mergeDescendants = true) { contentDescription = "${d.dayOfMonth}: ${fmtInt(steps)} steps" },
                                 contentAlignment = Alignment.Center) {
                                 Text("${d.dayOfMonth}", fontSize = 14.sp,
-                                    fontWeight = if (d == selected) FontWeight.ExtraBold else FontWeight.Normal,
+                                    fontWeight = if (d == today) FontWeight.ExtraBold else FontWeight.Normal,
                                     color = when { future -> pal.dim.copy(alpha = 0.5f); hit -> pal.onAccent; else -> pal.text })
                             }
                         }
@@ -798,14 +932,10 @@ private fun Month(history: List<DaySteps>, goal: Int, selected: LocalDate, onPic
                 }
             }
         }
-        val days = cells.filterNotNull().filter { !it.isAfter(today) }
-        val total = days.sumOf { by[it] ?: 0 }
-        val hits = days.count { (by[it] ?: 0) >= goal }
-        if (days.isNotEmpty()) Text("${fmtInt(total)} steps · goal reached on $hits of ${days.size} days", color = pal.dim, fontSize = 14.sp)
     }
 }
 
-/** A compact two-way switch (lighter than the big Choices buttons). */
+/** A compact switch (lighter than the big Choices buttons). */
 @Composable
 private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onPick: (T) -> Unit) {
     val pal = LocalPal.current
@@ -947,42 +1077,33 @@ private fun StoppedCard(name: String, stops: List<app.openhealth.data.Stopped>, 
     }
 }
 
-/** This week so far against the same days last week, or last week against the one before. Numbers only, no verdicts. */
+/**
+ * A week or month ([whole] days long when it's over) against the one before: steps and walks, or
+ * sleep and weight for [health] (nothing at all when there's no data). Plain numbers, no verdicts; gaps say so instead of counting as a drop.
+ */
 @Composable
-private fun WeekCard(state: AppState, reads: app.openhealth.data.WeekReads) {
+private fun Compared(span: app.openhealth.data.WeekSpan, whole: Int, unit: String, state: AppState, actions: Actions,
+    health: Boolean = false, title: String = "COMPARED WITH THE ${unit.uppercase()} BEFORE") {
     val pal = LocalPal.current
-    val today = LocalDate.now()
-    val zone = ZoneId.systemDefault()
     val s = state.settings
-    val current = app.openhealth.data.thisWeek(today)
-    val rows = remember(today, reads, state.history, state.body, s.miles, s.hidden) {
-        // Hidden cards stay hidden here too.
-        val r = app.openhealth.data.WeekReads(reads.walks.takeIf { s.shows(Card.WORKOUTS) }, reads.nights.takeIf { s.shows(Card.SLEEP) })
-        val weights = state.body?.series.orEmpty().takeIf { s.shows(Card.WEIGHT) }.orEmpty()
-        fun of(w: app.openhealth.data.WeekSpan) = app.openhealth.data.weekRows(w, state.history, r, weights, s.miles, zone)
-        (current?.let(::of)) to of(app.openhealth.data.lastWeek(today))
+    val needsReads = s.shows(if (health) Card.SLEEP else Card.WORKOUTS)
+    if (needsReads) LaunchedEffect(span, state.updatedAt) { actions.loadSpan(span) }
+    val reads = state.spans[span]
+    val waiting = needsReads && reads == null && span.days.isNotEmpty()
+    val rows = remember(span, reads, state.history, state.body, s.miles, s.hidden, health) {
+        // Cards that are turned off stay out of here too.
+        val r = app.openhealth.data.WeekReads(reads?.walks.takeIf { !health && s.shows(Card.WORKOUTS) }, reads?.nights.takeIf { health && s.shows(Card.SLEEP) })
+        val weights = state.body?.series.orEmpty().takeIf { health && s.shows(Card.WEIGHT) }.orEmpty()
+        app.openhealth.data.weekRows(span, if (health) emptyList() else state.history, r, weights, s.miles, ZoneId.systemDefault())
     }
-    if (rows.first.isNullOrEmpty() && rows.second.isEmpty()) return
-    // On a Monday no day of this week is over yet: start on last week.
-    var last by androidx.compose.runtime.saveable.rememberSaveable(today.toString()) { mutableStateOf(current == null) }
-    val span = if (last) app.openhealth.data.lastWeek(today) else current
-    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Label("WEEKLY SUMMARY")
-        // Its own darker track, so the switch stands out on the card.
-        Box(Modifier.clip(RoundedCornerShape(12.dp)).background(pal.bg).padding(1.dp)) {
-            Segmented(listOf(false to "This week", true to "Last week"), last) { last = it }
-        }
-        if (span == null) { Hint("The first day of this week isn't over yet. Its numbers start tomorrow."); return@Column }
-        fun day(d: LocalDate) = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
-        val which = if (span.days.size == 1) day(span.days.first()) else "${day(span.days.first())}–${day(span.days.last())}"
-        Text(when {
-            last -> "$which, compared with the week before"
-            span.days.size == 1 -> "$which so far, compared with the same day last week"
-            else -> "$which so far, compared with the same days last week"
-        }, color = pal.dim, fontSize = 13.sp)
-        val shown = (if (last) rows.second else rows.first).orEmpty()
-        if (shown.isEmpty()) Hint("No data for these days.")
-        shown.forEach { r ->
+    if (health && (waiting || rows.isEmpty())) return
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Label(title)
+        if (span.days.isEmpty()) { Hint("The first day of this $unit isn't over yet. Its numbers start tomorrow."); return@Column }
+        if (span.days.size < whole) Text("The finished days so far, against the same days of the $unit before. Today counts once it's over.", color = pal.dim, fontSize = 13.sp)
+        if (waiting) { Hint("Reading Health Connect…"); return@Column }
+        if (rows.isEmpty()) Hint("No data for these days.")
+        rows.forEach { r ->
             Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(r.label, Modifier.weight(1f).padding(end = 8.dp))
@@ -997,7 +1118,6 @@ private fun WeekCard(state: AppState, reads: app.openhealth.data.WeekReads) {
                 if (r.coverage != null) Text(r.coverage, color = pal.dim, fontSize = 12.sp)
             }
         }
-        if (!last) Text("Today counts once it's over.", color = pal.dim, fontSize = 12.sp)
     }
 }
 
@@ -1058,21 +1178,17 @@ private fun ProfileSheet(state: AppState, actions: Actions, onDismiss: () -> Uni
     }
 }
 
-/** Today's water (a glass per tap, "−" takes back the last one) and food (calories and a list). */
+/** Water: a glass per tap, "−" takes back the last one. */
 @Composable
-private fun IntakeCard(i: app.openhealth.data.Intake?, editable: Boolean, imperial: Boolean, actions: Actions) {
+private fun WaterCard(i: app.openhealth.data.Intake?, editable: Boolean, imperial: Boolean, actions: Actions) {
     val pal = LocalPal.current
-    var adding by remember { mutableStateOf(false) }
-    var open by remember { mutableStateOf<app.openhealth.data.FoodEntry?>(null) }
     val ml = i?.waterMl ?: 0.0
-    val food = i?.food.orEmpty()
-    val time = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Label("WATER & FOOD")
+        Label("WATER")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                 Text(app.openhealth.data.fmtGlasses(ml, imperial), style = Numbers, fontSize = 22.sp)
-                Text("water · ${app.openhealth.data.fmtVolume(ml, imperial)}", color = pal.dim, fontSize = 13.sp)
+                Text(app.openhealth.data.fmtVolume(ml, imperial), color = pal.dim, fontSize = 13.sp)
             }
             if (editable) {
                 val last = i?.lastWater
@@ -1082,10 +1198,23 @@ private fun IntakeCard(i: app.openhealth.data.Intake?, editable: Boolean, imperi
                     bg = pal.accent, fg = pal.onAccent, fontSize = 22.sp, label = "Add a glass of water")
             }
         }
+    }
+}
+
+/** Food: the day's calories and a list. */
+@Composable
+private fun FoodCard(i: app.openhealth.data.Intake?, editable: Boolean, actions: Actions) {
+    val pal = LocalPal.current
+    var adding by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf<app.openhealth.data.FoodEntry?>(null) }
+    val food = i?.food.orEmpty()
+    val time = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(pal.panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Label("FOOD")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                 Text(i?.kcal?.let { "${fmtInt(Math.round(it))} kcal" } ?: "–", style = Numbers, fontSize = 22.sp)
-                Text(when (food.size) { 0 -> "food · nothing logged"; 1 -> "food · 1 entry"; else -> "food · ${food.size} entries" },
+                Text(when (food.size) { 0 -> "Nothing logged"; 1 -> "1 entry"; else -> "${food.size} entries" },
                     color = pal.dim, fontSize = 13.sp)
             }
             if (editable) PadButton("Add food", { adding = true }, bg = pal.line)
@@ -1098,7 +1227,6 @@ private fun IntakeCard(i: app.openhealth.data.Intake?, editable: Boolean, imperi
                 f.kcal?.let { Text("${fmtInt(Math.round(it))} kcal", style = Numbers, fontSize = 15.sp) }
             }
         }
-        if (editable && i == null) Text("Saved in Health Connect on this phone, so your other apps can use it too.", color = pal.dim, fontSize = 13.sp)
     }
     if (adding) AddFoodSheet(actions) { adding = false }
     open?.let { FoodSheet(it, editable, actions) { open = null } }

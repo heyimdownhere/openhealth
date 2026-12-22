@@ -94,10 +94,6 @@ fun monthGrid(month: java.time.YearMonth): List<LocalDate?> {
 fun stepsCsv(history: List<DaySteps>): String =
     "date,steps\n" + history.sortedBy { it.date }.joinToString("") { "${it.date},${it.steps}\n" }
 
-/** The 7 days ending on [end] (fewer if history doesn't reach back that far). */
-fun weekEnding(history: List<DaySteps>, end: LocalDate): List<DaySteps> =
-    history.filter { !it.date.isAfter(end) && it.date.isAfter(end.minusDays(7)) }.sortedBy { it.date }
-
 /**
  * Days in a row at goal, counting back from today. Today counts once it's
  * reached; until then the streak runs to yesterday, so it doesn't reset each morning.
@@ -110,9 +106,21 @@ fun streak(history: List<DaySteps>, goal: Int, today: LocalDate): Int {
     return n
 }
 
-/** Average steps over the completed days of [week] (today is left out: it isn't over). */
-fun average(week: List<DaySteps>, today: LocalDate): Long? =
-    week.filter { it.date.isBefore(today) }.takeIf { it.isNotEmpty() }?.let { l -> l.sumOf { it.steps } / l.size }
+/** Step length when no height is saved: about that of someone 1.75 m tall. */
+private const val DEFAULT_STEP_M = 0.725
+
+/**
+ * Roughly how far [steps] are, in metres: a walking step is about 0.414 of your height. Worked out
+ * rather than read, because a phone's own steps come without a distance.
+ */
+fun stepsMeters(steps: Long, heightM: Double?): Double =
+    steps * (heightM?.takeIf { it in 1.0..2.5 }?.times(0.414) ?: DEFAULT_STEP_M)
+
+/** "≈ 0.9 mi", "≈ 104 mi": one decimal below 100. */
+fun fmtStepsDistance(steps: Long, heightM: Double?, miles: Boolean): String {
+    val v = stepsMeters(steps, heightM) / if (miles) 1609.344 else 1000.0
+    return "≈ " + (if (v < 99.95) "%.1f".format(v) else fmtInt(Math.round(v))) + if (miles) " mi" else " km"
+}
 
 /** Average pace as "m:ss", per mile or per km, or null when there's no distance. */
 fun fmtPace(seconds: Long, meters: Double?, miles: Boolean): String? {

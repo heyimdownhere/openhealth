@@ -46,15 +46,12 @@ class ModelTest {
         assertEquals(0, streak(emptyList(), 8000, today))
     }
 
-    @Test fun `average leaves out today`() {
-        assertEquals(5000L, average(hist(4000, 6000, 99999), today))
-        assertNull(average(hist(5), today))
-    }
-
-    @Test fun `week ending on a day`() {
-        val h = hist(*LongArray(10) { it.toLong() })
-        val w = weekEnding(h, today.minusDays(1))
-        assertEquals(7, w.size); assertEquals(today.minusDays(1), w.last().date); assertEquals(8L, w.last().steps)
+    @Test fun `steps as a distance`() {
+        assertEquals("≈ 0.9 mi", fmtStepsDistance(1932, 1.83, true))
+        assertEquals("≈ 103 mi", fmtStepsDistance(219_378, 1.83, true))
+        assertEquals("≈ 1.5 km", fmtStepsDistance(2000, null, false))
+        assertEquals(stepsMeters(1000, null), stepsMeters(1000, 0.2), 0.0) // a typo for a height is ignored
+        assertEquals("≈ 0.0 mi", fmtStepsDistance(0, 1.83, true))
     }
 
     @Test fun pace() {

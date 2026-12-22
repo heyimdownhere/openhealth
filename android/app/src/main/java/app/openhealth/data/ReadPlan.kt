@@ -3,7 +3,10 @@
 // now and then; HRV days that are over are kept and only newer readings are read. Pure, unit tested.
 package app.openhealth.data
 
+import java.time.Duration
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 /** Days of steps a refresh reads again once the whole year has been read today. */
 const val RECENT_DAYS = 7
@@ -19,6 +22,27 @@ fun mergeHistory(old: List<DaySteps>, recent: List<DaySteps>, today: LocalDate, 
     recent.forEach { by[it.date] = it.steps }
     val first = today.minusDays(days - 1L)
     return (0 until days.toLong()).map { first.plusDays(it) }.map { DaySteps(it, by[it] ?: 0) }
+}
+
+/** Days [first] to [last] as runs of 24-hour days (first day, how many); the others are read one by one. */
+data class DayRuns(val runs: List<Pair<LocalDate, Int>>, val single: List<LocalDate>)
+
+/** The day the clocks change has 23 or 25 hours, so one query with 24-hour slices can't run across it. */
+fun dayRuns(first: LocalDate, last: LocalDate, zone: ZoneId): DayRuns {
+    val runs = mutableListOf<Pair<LocalDate, Int>>()
+    val single = mutableListOf<LocalDate>()
+    var start = first
+    var d = first
+    while (!d.isAfter(last)) {
+        if (Duration.between(d.atStartOfDay(zone), d.plusDays(1).atStartOfDay(zone)).toHours() != 24L) {
+            if (d.isAfter(start)) runs += start to ChronoUnit.DAYS.between(start, d).toInt()
+            single += d
+            start = d.plusDays(1)
+        }
+        d = d.plusDays(1)
+    }
+    if (d.isAfter(start)) runs += start to ChronoUnit.DAYS.between(start, d).toInt()
+    return DayRuns(runs, single)
 }
 
 /** Whether something last read at [lastMs] (null = never) should be read again at [nowMs]. */

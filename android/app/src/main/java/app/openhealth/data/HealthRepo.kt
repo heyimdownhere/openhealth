@@ -244,16 +244,25 @@ class HealthRepo(private val ctx: Context) {
         DayView(day.await(), workouts.await(), vitals.await(), intake.await())
     }
 
-    /** De-duplicated steps per day for the last [days] days, today last. One query. */
+    /**
+     * De-duplicated steps per day for the last [days] days, today last. Asked by point in time, like
+     * [day], so both show the same number: by local time, a record saved with another time zone
+     * lands on another day.
+     */
     suspend fun history(days: Int, zone: ZoneId = ZoneId.systemDefault()): List<DaySteps> = bg {
         val today = LocalDate.now(zone)
         val first = today.minusDays(days - 1L)
-        val groups = client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(
-            setOf(StepsRecord.COUNT_TOTAL),
-            TimeRangeFilter.between(first.atStartOfDay(), today.plusDays(1).atStartOfDay()),
-            Period.ofDays(1),
-        ))
-        val byDay = groups.associate { it.startTime.toLocalDate() to (it.result[StepsRecord.COUNT_TOTAL] ?: 0L) }
+        val plan = dayRuns(first, today, zone)
+        val metric = setOf(StepsRecord.COUNT_TOTAL)
+        val runs = plan.runs.map { (from, n) ->
+            async {
+                client.aggregateGroupByDuration(AggregateGroupByDurationRequest(metric,
+                    TimeRangeFilter.between(from.atStartOfDay(zone).toInstant(), from.plusDays(n.toLong()).atStartOfDay(zone).toInstant()), Duration.ofDays(1)))
+                    .map { it.startTime.atZone(zone).toLocalDate() to (it.result[StepsRecord.COUNT_TOTAL] ?: 0L) }
+            }
+        }
+        val single = plan.single.map { d -> async { listOf(d to (client.aggregate(AggregateRequest(metric, range(d, zone)))[StepsRecord.COUNT_TOTAL] ?: 0L)) } }
+        val byDay = (runs + single).awaitAll().flatten().toMap()
         (0 until days.toLong()).map { first.plusDays(it) }.map { DaySteps(it, byDay[it] ?: 0) }
     }
 
@@ -359,17 +368,20 @@ class HealthRepo(private val ctx: Context) {
     }
 
     /** Walks and nights for the weekly summary (its steps and weight are read already). */
-    suspend fun week(granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): WeekReads = bg {
-        val first = LocalDate.now(zone).minusDays(WEEK_REPORT_DAYS)
-        val now = Instant.now()
+    suspend fun span(w: WeekSpan, granted: Set<String>, zone: ZoneId = ZoneId.systemDefault()): WeekReads = bg {
+        val first = w.before.first()
+        val end = w.days.last().plusDays(1).atStartOfDay(zone).toInstant()
+        // Without the history permission older records are missing, which isn't "none recorded".
+        if (HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY !in granted && first.isBefore(LocalDate.now(zone).minusDays(29)))
+            return@bg WeekReads(null, null)
         val walks = async {
-            readAll(ExerciseSessionRecord::class, TimeRangeFilter.between(first.atStartOfDay(zone).toInstant(), now))
+            readAll(ExerciseSessionRecord::class, TimeRangeFilter.between(first.atStartOfDay(zone).toInstant(), end))
                 .filter { isWalk(it.exerciseType) }.map { WalkSpan(it.startTime, it.endTime) }
         }
         val nights = async {
             if (HealthPermission.getReadPermission(SleepSessionRecord::class) !in granted) null
             // From noon the day before, so the first night is whole.
-            else nights(readAll(SleepSessionRecord::class, TimeRangeFilter.between(first.minusDays(1).atTime(12, 0).atZone(zone).toInstant(), now)).map { r ->
+            else nights(readAll(SleepSessionRecord::class, TimeRangeFilter.between(first.minusDays(1).atTime(12, 0).atZone(zone).toInstant(), end)).map { r ->
                 SleepSpan(r.startTime, r.endTime, sleepSummary(Duration.between(r.startTime, r.endTime).seconds,
                     r.stages.map { StageSpan(it.stage, Duration.between(it.startTime, it.endTime).seconds) }).first)
             }, zone)
