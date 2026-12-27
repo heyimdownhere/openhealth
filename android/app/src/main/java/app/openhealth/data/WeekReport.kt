@@ -64,7 +64,6 @@ data class WeekRow(
     val label: String,
     val now: String?,
     val before: String?,
-    /** The difference, only when both weeks have data. */
     val change: String?,
     /** What to say when [now] is null. */
     val none: String = "No data",

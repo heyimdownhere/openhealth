@@ -9,7 +9,6 @@ import java.time.ZoneId
 data class HrvPoint(val at: Instant, val ms: Double)
 data class HrvDay(val date: LocalDate, val ms: Double)
 
-/** Daily averages over the last 30 days, oldest first, and the app that wrote the newest reading. */
 data class Hrv(val days: List<HrvDay>, val pkg: String) {
     val source: String get() = sourceName(pkg)
     val latest: HrvDay get() = days.last()

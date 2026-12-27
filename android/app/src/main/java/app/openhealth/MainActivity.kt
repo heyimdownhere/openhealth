@@ -588,7 +588,6 @@ interface Actions {
     /** Health Connect's data screen, where the steps priority list lives. */
     fun openHealthConnect()
     fun goalReached()
-    /** Today's water and food log (saved in Health Connect). */
     fun addWater(ml: Double)
     fun removeWater(e: WaterEntry)
     fun addFood(name: String?, kcal: Double?, meal: Int)
@@ -596,13 +595,10 @@ interface Actions {
     fun setSettings(goal: Int, miles: Boolean, theme: ThemeChoice)
     /** Evening reminder on/off and its time (minutes after midnight). */
     fun setReminder(on: Boolean, minute: Int)
-    /** Android's notification settings for OpenHealth. */
     fun openNotificationSettings()
     /** Own phone step counting on/off (asks for Physical activity and Health Connect steps first). */
     fun setPhoneSteps(on: Boolean)
-    /** Android's settings page for OpenHealth (to allow Physical activity again). */
     fun openAppSettings()
-    /** Show or hide a card on the day screen. */
     fun setCardShown(card: Card, shown: Boolean)
     /** Hide the warning for these stops for good (a new stop warns again). */
     fun dismissStopped(stops: List<Stopped>)

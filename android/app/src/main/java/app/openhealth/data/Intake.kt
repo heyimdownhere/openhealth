@@ -25,7 +25,6 @@ data class FoodEntry(val id: String, val at: Instant, val name: String?, val kca
     val label: String get() = name?.trim()?.takeIf { it.isNotEmpty() } ?: mealName(meal) ?: "Food"
 }
 
-/** One day's water and food. */
 data class Intake(val water: List<WaterEntry>, val food: List<FoodEntry>) {
     val waterMl: Double get() = water.sumOf { it.ml }
     /** Total calories, or null when no entry has any. */
@@ -55,14 +54,12 @@ fun defaultMeal(t: LocalTime): Int = when {
     else -> M.MEAL_TYPE_SNACK
 }
 
-/** "750 ml", "1.25 L", or "42 fl oz". */
 fun fmtVolume(ml: Double, imperial: Boolean): String = when {
     imperial -> "${Math.round(ml / ML_PER_FL_OZ)} fl oz"
     ml < 1000 -> "${Math.round(ml)} ml"
     else -> "%.2f".format(ml / 1000).trimEnd('0').trimEnd('.', ',') + " L"
 }
 
-/** Glasses in [ml], rounded: "1 glass", "5 glasses". */
 fun fmtGlasses(ml: Double, imperial: Boolean): String {
     val n = Math.round(ml / glassMl(imperial))
     return if (n == 1L) "1 glass" else "$n glasses"

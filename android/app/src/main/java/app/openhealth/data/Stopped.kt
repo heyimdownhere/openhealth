@@ -74,8 +74,6 @@ fun keepDismissed(keys: Set<String>, today: LocalDate): Set<String> = keys.filte
     runCatching { LocalDate.parse(k.substringBefore('|')) }.getOrNull()?.isAfter(today.minusDays(RHYTHM_DAYS + 30L)) == true
 }.toSet()
 
-/** "steps", "steps and sleep", "steps, heart rate and sleep". */
 fun joinWords(l: List<String>): String = if (l.size < 2) l.joinToString() else l.dropLast(1).joinToString(", ") + " and " + l.last()
 
-/** "every day", "about every 7 days". */
 fun rhythmText(everyDays: Int): String = if (everyDays <= 1) "nearly every day" else "about every $everyDays days"

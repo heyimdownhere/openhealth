@@ -1,9 +1,6 @@
-// Own phone step counting (opt-in, off by default): turns readings of the phone's step
-// counter into step spans to save in Health Connect. Pure, unit tested.
-//
-// Android's step counter (TYPE_STEP_COUNTER) is a running total since the phone started:
-// it goes back to 0 after every restart. Each reading is compared with the last one;
-// the difference is the steps taken in between.
+// Turns readings of the phone's step counter into step spans to save in Health Connect. Android's
+// counter is a running total since the phone started, so it goes back to 0 after every restart.
+// Pure, unit tested.
 package app.openhealth.data
 
 import java.time.Instant
@@ -24,7 +21,6 @@ const val MAX_STEPS_PER_MINUTE = 300
 /** Why the last reading didn't go through (shown in Settings); null when it did. */
 enum class PhoneStepsProblem { MOTION, SAVE }
 
-/** How often the phone is asked for a reading. */
 const val PHONE_STEPS_EVERY_MS = 15 * 60_000L
 
 /**

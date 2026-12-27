@@ -1,6 +1,5 @@
 // The evening step reminder: one local notification at the chosen time, only on days
-// the step goal isn't reached yet. Plain AlarmManager (inexact, no exact-alarm
-// permission) and a receiver: no extra libraries, nothing leaves the phone.
+// the step goal isn't reached yet. Inexact, so it needs no exact-alarm permission.
 package app.openhealth
 
 import android.Manifest
@@ -37,7 +36,6 @@ object Reminder {
         am.setWindow(AlarmManager.RTC_WAKEUP, at, 10 * 60_000L, pi)
     }
 
-    /** Whether a notification would actually show. */
     fun allowed(ctx: Context): Boolean =
         ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
             ctx.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true

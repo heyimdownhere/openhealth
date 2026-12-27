@@ -1,4 +1,3 @@
-// Plain data and pure helpers (unit tested).
 package app.openhealth.data
 
 import androidx.health.connect.client.records.ExerciseSessionRecord as E
@@ -92,7 +91,6 @@ fun monthGrid(month: java.time.YearMonth): List<LocalDate?> =
 /** [n] days in a row, starting with [first]. */
 fun daysFrom(first: LocalDate, n: Int): List<LocalDate> = (0 until n.toLong()).map { first.plusDays(it) }
 
-/** CSV of daily steps, oldest first. */
 fun stepsCsv(history: List<DaySteps>): String =
     "date,steps\n" + history.sortedBy { it.date }.joinToString("") { "${it.date},${it.steps}\n" }
 
@@ -129,7 +127,6 @@ fun fmtStepsDistance(steps: Long, heightM: Double?, miles: Boolean): String {
     return "≈ " + (if (v < 99.95) "%.1f".format(v) else fmtInt(Math.round(v))) + if (miles) " mi" else " km"
 }
 
-/** Average pace as "m:ss", per mile or per km, or null when there's no distance. */
 fun fmtPace(seconds: Long, meters: Double?, miles: Boolean): String? {
     if (meters == null || meters < 10 || seconds <= 0) return null
     val per = seconds / distance(meters, miles)
@@ -155,7 +152,6 @@ fun overlap(total: Long, sources: List<SourceSteps>): Long = maxOf(0, sources.su
 fun leftOut(total: Long, sources: List<SourceSteps>): Pair<SourceSteps, Long>? =
     sources.filter { it.steps - total >= maxOf(500, it.steps / 5) }.maxByOrNull { it.steps }?.let { it to it.steps - total }
 
-/** Friendly names for the apps we expect; anything else shows its package. */
 fun sourceName(pkg: String): String = when {
     pkg == SAMSUNG_HEALTH -> "Samsung Health"
     // Android 16+: Health Connect's own step tracking from the phone's sensors.
@@ -169,7 +165,6 @@ fun sourceName(pkg: String): String = when {
     else -> pkg
 }
 
-/** Names for the common Health Connect exercise types. */
 fun exerciseName(type: Int): String = when (type) {
     E.EXERCISE_TYPE_WALKING -> "Walk"; E.EXERCISE_TYPE_RUNNING -> "Run"; E.EXERCISE_TYPE_RUNNING_TREADMILL -> "Treadmill run"
     E.EXERCISE_TYPE_HIKING -> "Hike"; E.EXERCISE_TYPE_BIKING -> "Bike"; E.EXERCISE_TYPE_BIKING_STATIONARY -> "Indoor bike"
@@ -231,7 +226,6 @@ fun weightChange(series: List<WeightPoint>, days: Long = 30): Double? {
     return latest.kg - old.kg
 }
 
-/** "+1.2 lb", "−0.4 kg", "no change". */
 fun fmtWeightChange(deltaKg: Double, pounds: Boolean): String {
     val v = if (pounds) deltaKg / KG_PER_LB else deltaKg
     if (Math.abs(v) < 0.05) return "no change"
@@ -255,7 +249,6 @@ data class TypeStatus(val name: String, val allowed: Boolean, val newest: Instan
     val otherNewest: Boolean get() = pkg != null && pkg != SAMSUNG_HEALTH
 }
 
-/** Latest height (metres) and the app that saved it. */
 data class Height(val meters: Double, val pkg: String) {
     val source: String get() = sourceName(pkg)
 }
@@ -267,7 +260,6 @@ val WEIGHT_KG = 25.0..350.0
 /** A number as typed, with a decimal point or comma. */
 fun parseNumber(s: String): Double? = s.trim().replace(',', '.').toDoubleOrNull()
 
-/** "5 ft 10 in" or "178 cm". */
 fun fmtHeight(m: Double, imperial: Boolean): String {
     if (!imperial) return "${Math.round(m * 100)} cm"
     val inches = Math.round(m / M_PER_IN).toInt()

@@ -34,7 +34,6 @@ fun dayRuns(first: LocalDate, last: LocalDate, zone: ZoneId): DayRuns {
     return DayRuns(runs.filter { it.second > 0 }, single)
 }
 
-/** Whether something last read at [lastMs] (null = never) should be read again at [nowMs]. */
 fun due(lastMs: Long?, nowMs: Long, maxAgeMs: Long): Boolean =
     lastMs == null || nowMs < lastMs || nowMs - lastMs >= maxAgeMs
 

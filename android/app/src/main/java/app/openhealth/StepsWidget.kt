@@ -1,6 +1,5 @@
-// Home-screen widget: today's steps and goal bar. It reads Health Connect in the
-// background when the phone allows that; otherwise it shows the last count the
-// app saw today. Plain RemoteViews: no extra libraries.
+// Home-screen widget: today's steps and goal bar. It reads Health Connect in the background
+// when the phone allows that; otherwise it shows the last count the app saw today.
 package app.openhealth
 
 import android.appwidget.AppWidgetManager
