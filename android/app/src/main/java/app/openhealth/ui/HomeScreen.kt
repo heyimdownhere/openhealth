@@ -124,10 +124,6 @@ private fun NotReady(access: Access, actions: Actions) {
             Hint("OpenHealth reads your steps, distance, calories and workouts from Health Connect, where Samsung Health (phone and Galaxy Watch) and OpenPad save them. It saves only what you type in (height, weight, water and food), plus your phone's own steps if you turn that on in Settings, and nothing leaves this phone.")
             PadButton("Allow access", actions::connect, Modifier.fillMaxWidth(), bg = pal.accent, fg = pal.onAccent, height = 56.dp)
         }
-        is Access.Failed -> {
-            Hint("Couldn't read Health Connect: ${access.message}")
-            PadButton("Try again", actions::refresh, Modifier.fillMaxWidth())
-        }
     }
 }
 

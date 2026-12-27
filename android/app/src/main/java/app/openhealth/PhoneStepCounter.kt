@@ -1,7 +1,5 @@
-// Own phone step counting (opt-in, off by default): about every 15 minutes, read the phone's
-// step counter and save the new steps to Health Connect. Meant for when Samsung Health no
-// longer counts the phone's steps. Plain AlarmManager (inexact, batched with other alarms) and
-// a receiver, set again after a restart: no extra libraries, nothing leaves the phone.
+// Own phone step counting (opt-in, off by default), for when Samsung Health no longer counts the
+// phone's steps: about every 15 minutes, save the step counter's new steps to Health Connect.
 package app.openhealth
 
 import android.Manifest
@@ -21,11 +19,9 @@ import app.openhealth.data.HealthRepo
 import app.openhealth.data.PHONE_STEPS_EVERY_MS
 import app.openhealth.data.PhoneStepsProblem
 import app.openhealth.data.Prefs
+import app.openhealth.data.attempt
 import app.openhealth.data.countSteps
 import app.openhealth.data.splitAtMidnight
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,8 +35,7 @@ object PhoneStepCounter {
     private val lock = Mutex()
 
     private fun pending(ctx: Context) = PendingIntent.getBroadcast(ctx, 1,
-        Intent(ctx, PhoneStepsReceiver::class.java).setAction(ACTION_SAMPLE),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        Intent(ctx, PhoneStepsReceiver::class.java).setAction(ACTION_SAMPLE), PENDING_FLAGS)
 
     fun hasSensor(ctx: Context): Boolean =
         ctx.getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null
@@ -94,20 +89,20 @@ object PhoneStepCounter {
         val tick = countSteps(prefs.counter, boot, counter, now, now - SystemClock.elapsedRealtime())
         val span = tick.span
         if (span == null) { prefs.counter = tick.next; prefs.phoneStepsProblem = null; return false }
-        return runCatching { HealthRepo(ctx).savePhoneSteps(splitAtMidnight(span, ZoneId.systemDefault())) }
+        return attempt { HealthRepo(ctx).savePhoneSteps(splitAtMidnight(span, ZoneId.systemDefault())) }
             .onSuccess { prefs.counter = tick.next; prefs.phoneStepsProblem = null }
-            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; prefs.phoneStepsProblem = PhoneStepsProblem.SAVE }
+            .onFailure { prefs.phoneStepsProblem = PhoneStepsProblem.SAVE }
             .isSuccess
     }
 
     /** Start counting from now (the first reading is only the starting point). */
     suspend fun start(ctx: Context) {
-        Prefs(ctx).counter = null; Prefs(ctx).phoneStepsProblem = null
-        schedule(ctx)
+        reset(ctx)
         sample(ctx)
     }
 
-    fun stop(ctx: Context) {
+    /** Forget the last reading, and set or cancel the alarm to match the setting. */
+    fun reset(ctx: Context) {
         Prefs(ctx).counter = null; Prefs(ctx).phoneStepsProblem = null
         schedule(ctx)
     }
@@ -116,16 +111,11 @@ object PhoneStepCounter {
 class PhoneStepsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!Prefs(context).phoneStepsOn) { PhoneStepCounter.schedule(context); return }
-        val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                // After a restart or an app update the alarm is gone: set it again, then read
-                // (just after a restart the counter has only the steps since then).
-                if (intent.action != PhoneStepCounter.ACTION_SAMPLE) PhoneStepCounter.schedule(context)
-                PhoneStepCounter.sample(context)
-            } finally {
-                pending.finish()
-            }
+        inBackground {
+            // After a restart or an app update the alarm is gone: set it again, then read
+            // (just after a restart the counter has only the steps since then).
+            if (intent.action != PhoneStepCounter.ACTION_SAMPLE) PhoneStepCounter.schedule(context)
+            PhoneStepCounter.sample(context)
         }
     }
 }
