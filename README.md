@@ -1,36 +1,64 @@
 # OpenHealth
 
-A private, local-only health app for Android: the useful parts of Samsung
-Health without the cloud sync, accounts, ads, "AI coaching" or data sharing.
-Sister project to [OpenPad](https://github.com/heyimdownhere/openpad) (the
-WalkingPad controller), and shares its rules.
+A private health app for Android. It shows the useful parts of Samsung Health without the cloud
+sync, accounts, ads, "AI coaching" or data sharing. The app has no internet permission and no cloud
+backup. The only file it exports is one you choose to save.
 
-**Status:** phase 1 done, waiting on a phone check of the new step counting: a day view from Health Connect (steps from every source counted once, sources, distance, calories, workouts), two sections (Workouts by day, week or month; Health with everything else), watch data when Health Connect has it (heart rate, sleep, blood oxygen, HRV), weight and body fat, weeks and months compared with the one before, a warning when an app that shared data regularly stops, a steps widget, an optional evening reminder when the step goal isn't reached (a local notification), height and weight entry, a water and food log, CSV export, and opt-in phone step counting (off by default). OpenHealth saves to Health Connect only what you type in, plus your phone's steps if you turn that on. Design rules: the private `design` repo. See [TODO.md](TODO.md).
+It's the sister project of [OpenPad](https://github.com/heyimdownhere/openpad), the WalkingPad
+controller, and follows the same rules.
 
-Build and install: `android/install.sh debug` (separate "OpenHealth Debug" app), `android/install.sh test` for unit tests.
+## What it does
 
-## Principles
-1. **Nothing leaves the phone.** No internet permission, no accounts, no
-   analytics, no cloud backup, no AI services. Export is a file you choose to save.
-2. **Health Connect is the hub.** Android's on-device health store (built in
-   since Android 14). OpenHealth reads there (and writes only what you type in: height, weight, water and food, plus your phone's steps if you turn on step counting), so OpenPad, the watch
-   and other apps all meet in one local place.
-3. **Easy, small, quick.** One clear daily screen. No frameworks beyond what
-   Android needs (Kotlin + Compose, like OpenPad).
+The app has two sections. **Workouts** shows your steps against your goal, which apps the steps came
+from, distance, calories and workouts, by day, week or month. You can swipe back about a year, and
+each week or month is compared with the one before. **Health** shows one day at a time: a water and
+food log, weight and BMI, sleep, heart rate, blood oxygen and heart rate variability, as far as your
+apps share them. You can hide the cards you don't use.
 
-## How data gets in
+There is also a home-screen steps widget, an optional evening reminder on days you haven't reached
+your goal, a warning when an app that used to share data goes quiet, and a CSV export of your daily
+steps. The troubleshooting log never contains health values and stays on the phone unless you copy it.
 
-| Source | Path | When |
-|---|---|---|
-| Phone steps | Samsung Health → Health Connect; or OpenHealth's own phone step counting (Settings, off by default) once Samsung Health is dropped | phase 1 |
-| Treadmill walks | OpenPad → Health Connect | already works (OpenPad 0.3.0) |
-| Galaxy Watch 7 | Samsung Health (locked down, local only) → Health Connect | phase 2 |
-| Galaxy Watch 7, without Samsung Health | own Wear OS app (Health Services) | later: [research notes](docs/wear-os.md) |
+## Where the data comes from
 
-## Honest limits
-- **Watch data needs a bridge.** Today only Samsung Health syncs the Galaxy
-  Watch's data to the phone. Dropping it entirely needs our own watch app.
-- **Some Samsung features can't be copied.** ECG and blood pressure are
-  regulated medical apps tied to Samsung's certification. Sleep stages, energy
-  score and body composition use Samsung's own algorithms or sensor SDKs that
-  need Samsung's approval. The TODO tracks what's realistic.
+Everything goes through Health Connect, Android's own on-device health store (built in since
+Android 14, a separate app on Android 13):
+
+- Samsung Health writes your phone's and Galaxy Watch's data there.
+- OpenPad writes your treadmill walks.
+- OpenHealth reads it all. It writes only the height, weight, water and food you type in.
+
+If you stop using Samsung Health, OpenHealth can count the phone's steps itself. That's off by
+default (Settings → Phone step counting).
+
+When two apps count the same minutes, Health Connect keeps the one higher in its priority list, even
+if that one counted fewer steps. OpenHealth tells you when that costs you steps, and how to change
+the order.
+
+## What it can't do
+
+The watch needs a bridge: today only Samsung Health gets a Galaxy Watch's data onto the phone.
+Dropping it completely would take our own watch app. The research for that is in
+[docs/wear-os.md](docs/wear-os.md).
+
+Some Samsung features can't be copied. ECG and blood pressure are regulated medical apps tied to
+Samsung's certification. Sleep stages, energy score and body composition use Samsung's own
+algorithms, or sensor SDKs that need Samsung's approval. OpenHealth can only show what Samsung
+Health shares of these.
+
+## Build and install
+
+You need a JDK, the Android SDK and a phone on Android 13 or later, connected over adb. The script
+looks in `~/tools/jdk` and `~/Android/Sdk` unless `JAVA_HOME` and `ANDROID_HOME` say otherwise.
+
+```sh
+android/install.sh          # release build
+android/install.sh debug    # separate "OpenHealth Debug" app, installs next to the real one
+android/install.sh test     # unit tests only, no phone or keys needed
+```
+
+Builds that make an APK need signing keys in `android/keystore.properties` (never committed):
+`storeFile`, `storePassword`, `keyAlias` and `keyPassword` for release, and the same four with a
+`debug.` prefix for debug.
+
+The app is Kotlin and Compose with no third-party SDKs. Open items are in [TODO.md](TODO.md).
