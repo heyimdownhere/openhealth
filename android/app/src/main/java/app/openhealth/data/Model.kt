@@ -190,6 +190,10 @@ fun fmtInt(n: Long): String {
     return f.second.format(n)
 }
 
+fun distanceUnit(miles: Boolean): String = if (miles) "mi" else "km"
+fun weightUnit(pounds: Boolean): String = if (pounds) "lb" else "kg"
+fun fmtKcal(kcal: Double): String = "${fmtInt(Math.round(kcal))} kcal"
+
 fun fmtDistance(meters: Double?, miles: Boolean): String =
     if (meters == null) "–" else "%.2f".format(distance(meters, miles))
 
