@@ -5,7 +5,7 @@ import java.time.LocalDate
 
 enum class ThemeChoice { AUTO, OLED, NAVY }
 
-/** Cards that can be hidden in Settings Steps are always shown. */
+/** Cards that can be hidden in Settings. Steps are always shown. */
 enum class Card(val label: String) {
     ACTIVITY("Distance, calories, workout time"),
     SLEEP("Sleep"),

@@ -1,6 +1,4 @@
-// Plain data and pure helpers (unit tested). Health Connect itself removes
-// overlaps between sources: when the watch (via Samsung Health) and OpenPad
-// both counted the same minutes, only the higher-priority source is kept.
+// Plain data and pure helpers (unit tested).
 package app.openhealth.data
 
 import androidx.health.connect.client.records.ExerciseSessionRecord as E
@@ -8,11 +6,16 @@ import androidx.health.connect.client.records.SleepSessionRecord as S
 import java.time.Instant
 import java.time.LocalDate
 
+const val SAMSUNG_HEALTH = "com.sec.android.app.shealth"
+
 data class SourceSteps(val pkg: String, val steps: Long) {
     val name get() = sourceName(pkg)
 }
 
-/** One day's totals. Steps are after Health Connect's de-duplication: the number to trust. */
+/**
+ * One day's totals. [steps] is after Health Connect removed overlaps: for minutes both the watch
+ * and OpenPad counted, only the source higher in its priority list is kept.
+ */
 data class DayData(
     val date: LocalDate,
     val steps: Long,
@@ -30,23 +33,22 @@ data class DayData(
 data class DaySteps(val date: LocalDate, val steps: Long)
 
 data class Workout(val start: Instant, val end: Instant, val type: Int, val title: String?, val pkg: String) {
-    val minutes: Long get() = maxOf(0, (end.epochSecond - start.epochSecond) / 60)
     val seconds: Long get() = maxOf(0, end.epochSecond - start.epochSecond)
+    val minutes: Long get() = seconds / 60
     val name: String get() = title?.takeIf { it.isNotBlank() } ?: exerciseName(type)
     val source: String get() = sourceName(pkg)
 }
 
-/** Totals recorded during one workout by the app that recorded it. */
+/** What the app that recorded a workout measured during it. */
 data class WorkoutStats(val steps: Long?, val meters: Double?, val activeKcal: Double?, val totalKcal: Double?)
 
 /** Heart rate for one day (from the watch, via Samsung Health). */
 data class HeartDay(
-    val resting: Long?, val min: Long?, val max: Long?, val avg: Long?,
+    val resting: Long?, val min: Long?, val max: Long?,
     /** Per hour of the day (0–23): lowest and highest bpm, or null when no reading. */
     val hours: List<Pair<Long, Long>?>,
 )
 
-/** Minutes of one sleep stage group. */
 data class StageMinutes(val name: String, val minutes: Long)
 
 /** The night that ended on the shown day. */
@@ -72,23 +74,23 @@ fun sleepSummary(sessionSeconds: Long, stages: List<StageSpan>): Pair<Long, List
         else -> "Asleep"
     }
     val by = stages.groupBy { group(it.type) }.mapValues { (_, l) -> l.sumOf { it.seconds } / 60 }
-    val order = listOf("Deep", "Light", "REM", "Asleep", "Awake")
-    val list = order.mapNotNull { n -> by[n]?.takeIf { it > 0 }?.let { StageMinutes(n, it) } }
+    val list = listOf("Deep", "Light", "REM", "Asleep", "Awake")
+        .mapNotNull { n -> by[n]?.takeIf { it > 0 }?.let { StageMinutes(n, it) } }
     return list.filter { it.name != "Awake" }.sumOf { it.minutes } to list
 }
 
 /** Watch data for a day; each part is null when there's none (or no permission). */
-data class Vitals(val heart: HeartDay?, val sleep: Sleep?, val spo2: Double?)
+data class Vitals(val heart: HeartDay? = null, val sleep: Sleep? = null, val spo2: Double? = null)
 
 /** One page of the day view. */
-data class DayView(val day: DayData, val workouts: List<Workout>, val vitals: Vitals = Vitals(null, null, null), val intake: Intake? = null)
+data class DayView(val day: DayData, val workouts: List<Workout>, val vitals: Vitals, val intake: Intake?)
 
 /** Days of [month] laid out Monday-first, with nulls before the 1st. */
-fun monthGrid(month: java.time.YearMonth): List<LocalDate?> {
-    val first = month.atDay(1)
-    val lead = first.dayOfWeek.value - 1
-    return List(lead) { null } + (1..month.lengthOfMonth()).map { month.atDay(it) }
-}
+fun monthGrid(month: java.time.YearMonth): List<LocalDate?> =
+    List(month.atDay(1).dayOfWeek.value - 1) { null } + daysFrom(month.atDay(1), month.lengthOfMonth())
+
+/** [n] days in a row, starting with [first]. */
+fun daysFrom(first: LocalDate, n: Int): List<LocalDate> = (0 until n.toLong()).map { first.plusDays(it) }
 
 /** CSV of daily steps, oldest first. */
 fun stepsCsv(history: List<DaySteps>): String =
@@ -106,6 +108,11 @@ fun streak(history: List<DaySteps>, goal: Int, today: LocalDate): Int {
     return n
 }
 
+private const val M_PER_MILE = 1609.344
+
+/** Metres in the shown unit. */
+private fun distance(meters: Double, miles: Boolean): Double = meters / if (miles) M_PER_MILE else 1000.0
+
 /** Step length when no height is saved: about that of someone 1.75 m tall. */
 private const val DEFAULT_STEP_M = 0.725
 
@@ -118,20 +125,19 @@ fun stepsMeters(steps: Long, heightM: Double?): Double =
 
 /** "≈ 0.9 mi", "≈ 104 mi": one decimal below 100. */
 fun fmtStepsDistance(steps: Long, heightM: Double?, miles: Boolean): String {
-    val v = stepsMeters(steps, heightM) / if (miles) 1609.344 else 1000.0
+    val v = distance(stepsMeters(steps, heightM), miles)
     return "≈ " + (if (v < 99.95) "%.1f".format(v) else fmtInt(Math.round(v))) + if (miles) " mi" else " km"
 }
 
 /** Average pace as "m:ss", per mile or per km, or null when there's no distance. */
 fun fmtPace(seconds: Long, meters: Double?, miles: Boolean): String? {
     if (meters == null || meters < 10 || seconds <= 0) return null
-    val per = seconds / (if (miles) meters / 1609.344 else meters / 1000.0)
+    val per = seconds / distance(meters, miles)
     if (per > 99 * 60) return null
     val s = Math.round(per)
     return "%d:%02d".format(s / 60, s % 60)
 }
 
-/** "just now", "5 min ago", "2 h ago". */
 fun fmtAgo(seconds: Long): String = when {
     seconds < 60 -> "just now"
     seconds < 3600 -> "${seconds / 60} min ago"
@@ -151,7 +157,7 @@ fun leftOut(total: Long, sources: List<SourceSteps>): Pair<SourceSteps, Long>? =
 
 /** Friendly names for the apps we expect; anything else shows its package. */
 fun sourceName(pkg: String): String = when {
-    pkg == "com.sec.android.app.shealth" -> "Samsung Health"
+    pkg == SAMSUNG_HEALTH -> "Samsung Health"
     // Android 16+: Health Connect's own step tracking from the phone's sensors.
     // The package carries a per-device id (com.android.healthconnect.phone.<id>).
     pkg.startsWith("com.android.healthconnect.phone") -> "This phone"
@@ -185,7 +191,7 @@ fun fmtInt(n: Long): String {
 }
 
 fun fmtDistance(meters: Double?, miles: Boolean): String =
-    if (meters == null) "–" else "%.2f".format(if (miles) meters / 1609.344 else meters / 1000.0)
+    if (meters == null) "–" else "%.2f".format(distance(meters, miles))
 
 fun fmtMinutes(min: Long?): String = when {
     min == null -> "–"
@@ -193,7 +199,6 @@ fun fmtMinutes(min: Long?): String = when {
     else -> "${min}m"
 }
 
-/** One weight reading (kilograms). */
 data class WeightPoint(val at: Instant, val kg: Double)
 
 /** Weight and body fat as Samsung Health (or a scale app) shared them; latest first in [series]. */
@@ -201,7 +206,6 @@ data class Body(
     val series: List<WeightPoint>,
     val pkg: String,
     val fatPercent: Double?,
-    val fatAt: Instant?,
 ) {
     val latest: WeightPoint get() = series.first()
     val source: String get() = sourceName(pkg)
@@ -247,8 +251,6 @@ data class TypeStatus(val name: String, val allowed: Boolean, val newest: Instan
     val otherNewest: Boolean get() = pkg != null && pkg != SAMSUNG_HEALTH
 }
 
-const val SAMSUNG_HEALTH = "com.sec.android.app.shealth"
-
 /** Latest height (metres) and the app that saved it. */
 data class Height(val meters: Double, val pkg: String) {
     val source: String get() = sourceName(pkg)
@@ -257,6 +259,9 @@ data class Height(val meters: Double, val pkg: String) {
 const val M_PER_IN = 0.0254
 val HEIGHT_CM = 100.0..250.0
 val WEIGHT_KG = 25.0..350.0
+
+/** A number as typed, with a decimal point or comma. */
+fun parseNumber(s: String): Double? = s.trim().replace(',', '.').toDoubleOrNull()
 
 /** "5 ft 10 in" or "178 cm". */
 fun fmtHeight(m: Double, imperial: Boolean): String {
@@ -268,17 +273,17 @@ fun fmtHeight(m: Double, imperial: Boolean): String {
 /** Feet + inches → metres, or null when blank, unreadable or outside [HEIGHT_CM]. */
 fun parseHeightImperial(ft: String, inch: String): Double? {
     val f = ft.trim().ifEmpty { "0" }.toIntOrNull() ?: return null
-    val i = inch.trim().replace(',', '.').ifEmpty { "0" }.toDoubleOrNull() ?: return null
+    val i = parseNumber(inch.ifBlank { "0" }) ?: return null
     if (f == 0 && i == 0.0 || i < 0 || i >= 12 || f < 0) return null
     return ((f * 12 + i) * M_PER_IN).takeIf { it * 100 in HEIGHT_CM }
 }
 
 fun parseHeightCm(cm: String): Double? =
-    cm.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it in HEIGHT_CM }?.let { it / 100 }
+    parseNumber(cm)?.takeIf { it in HEIGHT_CM }?.let { it / 100 }
 
 /** Pounds or kilograms → kilograms, or null when unreadable or outside [WEIGHT_KG]. */
 fun parseWeight(s: String, pounds: Boolean): Double? =
-    s.trim().replace(',', '.').toDoubleOrNull()?.let { if (pounds) it * KG_PER_LB else it }?.takeIf { it in WEIGHT_KG }
+    parseNumber(s)?.let { if (pounds) it * KG_PER_LB else it }?.takeIf { it in WEIGHT_KG }
 
 fun bmi(kg: Double, m: Double): Double = kg / (m * m)
 

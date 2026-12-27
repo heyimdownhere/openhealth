@@ -53,24 +53,12 @@ fun countSteps(last: CounterState?, boot: Int, counter: Long, now: Long, bootAt:
  * part even when the phone slept through the evening. The parts add up to the whole.
  */
 fun splitAtMidnight(span: StepSpan, zone: ZoneId): List<StepSpan> {
-    val cuts = mutableListOf(span.from)
-    var day = Instant.ofEpochMilli(span.from).atZone(zone).toLocalDate().plusDays(1)
-    while (true) {
-        val m = day.atStartOfDay(zone).toInstant().toEpochMilli()
-        if (m >= span.to) break
-        cuts += m; day = day.plusDays(1)
-    }
-    cuts += span.to
-    if (cuts.size == 2) return listOf(span)
+    val midnights = generateSequence(Instant.ofEpochMilli(span.from).atZone(zone).toLocalDate().plusDays(1)) { it.plusDays(1) }
+        .map { it.atStartOfDay(zone).toInstant().toEpochMilli() }.takeWhile { it < span.to }.toList()
     val total = (span.to - span.from).toDouble()
-    val out = mutableListOf<StepSpan>()
     var given = 0L
-    for (i in 0 until cuts.size - 1) {
-        val a = cuts[i]; val b = cuts[i + 1]
-        val share = if (i == cuts.size - 2) span.steps - given
-            else Math.round(span.steps * ((cuts[i + 1] - span.from) / total)) - given
-        given += share
-        if (share > 0) out += StepSpan(a, b, share)
-    }
-    return out
+    return (listOf(span.from) + midnights + span.to).zipWithNext { a, b ->
+        val soFar = if (b == span.to) span.steps else Math.round(span.steps * ((b - span.from) / total))
+        StepSpan(a, b, soFar - given).also { given = soFar }
+    }.filter { it.steps > 0 }
 }

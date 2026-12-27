@@ -416,7 +416,7 @@ class MainActivity : ComponentActivity() {
             state.notifyAllowed = Reminder.allowed(this)
             if (!available) { state.access = Access.Unavailable; return }
             val g = checkGranted()
-            if (!HealthRepo.hasAccess(g)) { state.access = Access.Needed; return }
+            if (!g.containsAll(HealthRepo.CORE)) { state.access = Access.Needed; return }
             state.watchMissing = !g.containsAll(HealthRepo.WATCH + HealthRepo.BODY)
             // Different grants can mean different data: read everything again.
             if (Reads.granted != g) { Reads.granted = g; Reads.historyOn = null; Reads.profileAt = null; Reads.hrv = null; Reads.spans.clear(); state.spans.clear(); Reads.stoppedAt = null }

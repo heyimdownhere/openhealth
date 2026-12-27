@@ -1,9 +1,7 @@
-// Local troubleshooting log (copied from OpenPad). Records app events only: never step counts,
-// heart rate or any other health value.
-// Never stores personal details: event names are restricted to a fixed
-// shape, values must be numbers/booleans/short strings, and strings are
-// scrubbed of Bluetooth addresses, emails and long digit runs.
-// Timestamps are seconds since app start, not wall-clock dates.
+// Local troubleshooting log (copied from OpenPad). App events only: never step counts, heart rate
+// or any other health value. Event names have a fixed shape, values are whole numbers, booleans or
+// short strings, and strings are scrubbed of Bluetooth addresses, emails and long digit runs.
+// Times are seconds since the app started, not dates.
 package app.openhealth.log
 
 import java.io.File
@@ -33,17 +31,12 @@ private fun clean(detail: Array<out Pair<String, Any?>>): List<Pair<String, Stri
     detail.take(12).mapNotNull { (k, v) ->
         if (!KEY_RE.matches(k)) return@mapNotNull null
         val s = when (v) {
-            is Double -> if (v.isFinite()) fmtNum(Math.round(v * 1000) / 1000.0) else "null"
-            is Float -> fmtNum(Math.round(v * 1000) / 1000.0)
-            is Int, is Long, is Short, is Byte -> v.toString()
-            is Boolean -> v.toString()
+            is Int, is Long, is Boolean -> v.toString()
             is String -> scrub(v).replace('\n', ' ')
-            else -> return@mapNotNull null // objects, lists etc. are dropped
+            else -> return@mapNotNull null // anything else is dropped
         }
         k to s
     }
-
-private fun fmtNum(d: Double) = if (d == Math.floor(d) && !d.isInfinite()) d.toLong().toString() else d.toString()
 
 /**
  * @param file where the ring buffer is persisted (null = memory only, for tests)
@@ -104,8 +97,6 @@ class AppLog(private val file: File? = null, private val now: () -> Long = { Sys
         saveQueued = true
         io.schedule({ saveQueued = false; save() }, 1, TimeUnit.SECONDS)
     }
-
-    fun flush() { io?.execute { save() } }
 
     private fun save() {
         val f = file ?: return

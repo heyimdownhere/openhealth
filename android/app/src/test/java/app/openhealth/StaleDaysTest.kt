@@ -22,14 +22,14 @@ class StaleDaysTest {
         assertTrue(s.needsRead(yesterday, cached = true))
         s.read(today)
         assertFalse(s.needsRead(today, cached = true))
-        assertTrue(s.isStale(yesterday))
+        assertTrue(s.needsRead(yesterday, cached = true))
         s.read(yesterday)
-        assertFalse(s.isStale(yesterday))
+        assertFalse(s.needsRead(yesterday, cached = true))
     }
 
     @Test fun `days not cached at the refresh aren't marked`() {
         val s = StaleDays()
         s.markAll(listOf(today))
-        assertFalse(s.isStale(yesterday))
+        assertFalse(s.needsRead(yesterday, cached = true))
     }
 }
