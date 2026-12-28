@@ -17,11 +17,8 @@ fun historyDaysToRead(readOn: LocalDate?, today: LocalDate, full: Int): Int =
 
 /** The [days] days ending [today], oldest first: [recent] laid over [old]; days in neither count 0. */
 fun mergeHistory(old: List<DaySteps>, recent: List<DaySteps>, today: LocalDate, days: Int): List<DaySteps> {
-    val by = HashMap<LocalDate, Long>(days * 2)
-    old.forEach { by[it.date] = it.steps }
-    recent.forEach { by[it.date] = it.steps }
-    val first = today.minusDays(days - 1L)
-    return (0 until days.toLong()).map { first.plusDays(it) }.map { DaySteps(it, by[it] ?: 0) }
+    val by = (old + recent).associate { it.date to it.steps }
+    return daysFrom(today.minusDays(days - 1L), days).map { DaySteps(it, by[it] ?: 0) }
 }
 
 /** Days [first] to [last] as runs of 24-hour days (first day, how many); the others are read one by one. */
@@ -29,23 +26,14 @@ data class DayRuns(val runs: List<Pair<LocalDate, Int>>, val single: List<LocalD
 
 /** The day the clocks change has 23 or 25 hours, so one query with 24-hour slices can't run across it. */
 fun dayRuns(first: LocalDate, last: LocalDate, zone: ZoneId): DayRuns {
-    val runs = mutableListOf<Pair<LocalDate, Int>>()
-    val single = mutableListOf<LocalDate>()
-    var start = first
-    var d = first
-    while (!d.isAfter(last)) {
-        if (Duration.between(d.atStartOfDay(zone), d.plusDays(1).atStartOfDay(zone)).toHours() != 24L) {
-            if (d.isAfter(start)) runs += start to ChronoUnit.DAYS.between(start, d).toInt()
-            single += d
-            start = d.plusDays(1)
-        }
-        d = d.plusDays(1)
-    }
-    if (d.isAfter(start)) runs += start to ChronoUnit.DAYS.between(start, d).toInt()
-    return DayRuns(runs, single)
+    fun daysBetween(a: LocalDate, b: LocalDate) = ChronoUnit.DAYS.between(a, b).toInt()
+    val end = last.plusDays(1)
+    val single = daysFrom(first, daysBetween(first, end))
+        .filter { Duration.between(it.atStartOfDay(zone), it.plusDays(1).atStartOfDay(zone)).toHours() != 24L }
+    val runs = (listOf(first) + single.map { it.plusDays(1) }).zip(single + end) { a, b -> a to daysBetween(a, b) }
+    return DayRuns(runs.filter { it.second > 0 }, single)
 }
 
-/** Whether something last read at [lastMs] (null = never) should be read again at [nowMs]. */
 fun due(lastMs: Long?, nowMs: Long, maxAgeMs: Long): Boolean =
     lastMs == null || nowMs < lastMs || nowMs - lastMs >= maxAgeMs
 

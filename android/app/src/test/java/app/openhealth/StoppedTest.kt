@@ -69,6 +69,10 @@ class StoppedTest {
         assertTrue(Kind.STEPS.shownWith(Card.entries.toSet())); assertTrue(Kind.entries.all { it.shownWith(emptySet()) })
     }
 
+    @Test fun `every kind is one of the listed Health Connect types`() {
+        assertTrue(Kind.entries.all { it.label in HealthRepo.TYPES })
+    }
+
     @Test fun `words`() {
         assertEquals("steps", joinWords(listOf("steps"))); assertEquals("a, b and c", joinWords(listOf("a", "b", "c")))
         assertEquals("nearly every day", rhythmText(1)); assertEquals("about every 7 days", rhythmText(7))

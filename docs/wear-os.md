@@ -1,102 +1,100 @@
 # Own Wear OS app: research notes
 
-Background for TODO phase 2, "Own Wear OS app". The goal is to get Galaxy Watch 7 data
-without Samsung Health, and without anything leaving the phone and watch. Researched
-2026-12-10 from Google's and Samsung's developer docs (sources at the end). Nothing here has
-been tried on the watch yet.
+How OpenHealth could get Galaxy Watch 7 data without Samsung Health, and without anything leaving the
+phone and watch. This comes from Google's and Samsung's developer docs as of 2026-12-10 (sources at
+the end). None of it has been tried on the watch.
 
-## 1. Health Services (Wear OS 3+)
+## Health Services
 
-Health Services sits between apps and the watch's sensors. It runs the platform's own
-algorithms and power-tuned sensor settings, and gives apps finished numbers such as heart
-rate, distance, calories, elevation, floors, speed and pace. Library:
-`androidx.health:health-services-client` (no Google Play services, no network).
+Health Services (Wear OS 3 and later) sits between apps and the watch's sensors. It runs the
+platform's own algorithms and gives apps finished numbers such as heart rate, distance, calories,
+elevation, floors, speed and pace. The library is `androidx.health:health-services-client`; it needs
+no Google Play services and no network. It has three clients:
 
-| Client | For | Fits OpenHealth? |
-|---|---|---|
-| `PassiveMonitoringClient` + `PassiveListenerService` | All-day background data, delivered in **batches** while the app isn't running (steps daily, heart rate, floors, calories, distance; whatever `capabilities.supportedDataTypesPassiveMonitoring` lists on the watch). Also passive goals (e.g. "10,000 steps today") and user state (asleep / awake, needs ACTIVITY_RECOGNITION) | **Yes: the core of a Samsung Health replacement** |
-| `ExerciseClient` | One workout at a time owned by our app: live metrics, goals, auto-pause, GPS | Yes, later (walks, runs) |
-| `MeasureClient` | Fast updates only while our screen is open (spot heart rate); raises sampling and battery use | Small extra |
+- `PassiveMonitoringClient` with `PassiveListenerService` collects all-day data (daily steps, heart
+  rate, floors, calories, distance) and delivers it in batches while the app isn't running. It also
+  does passive goals and user state (asleep or awake). This would be the core of a Samsung Health
+  replacement. `capabilities.supportedDataTypesPassiveMonitoring` says what the watch supports.
+- `ExerciseClient` runs one workout at a time, with live metrics, goals, auto-pause and GPS. Useful
+  later for walks and runs.
+- `MeasureClient` gives fast updates only while our screen is open, such as a spot heart rate. It
+  raises sampling and battery use.
 
 Things to know:
-- Passive registrations **don't survive a reboot**: re-register from `BOOT_COMPLETED`. Google
-  suggests WorkManager because Health Services can take 10+ s to answer at boot; a plain
-  coroutine in a `goAsync()` receiver (as the phone app's reminder does) may be enough, to test.
-- Batches can hold several points and types: use each point's own timestamp (boot time +
+
+- Passive registrations don't survive a reboot, so register again from `BOOT_COMPLETED`. Google
+  suggests WorkManager because Health Services can take more than 10 seconds to answer at boot. A
+  coroutine in a `goAsync()` receiver, as the phone app uses, may be enough; that needs a test.
+- A batch can hold several points and types. Use each point's own timestamp (boot time plus
   elapsed), not the arrival time.
-- Permissions: BODY_SENSORS (heart rate; apps targeting Android 16 / Wear OS 6
-  use the new `android.permission.health.READ_HEART_RATE`-style permissions instead, to check), background body sensors for passive heart
-  rate, ACTIVITY_RECOGNITION for steps and sleep state.
-- **Not in Health Services** (in the data types listed today): sleep stages, SpO2 trends, HRV, skin temperature, ECG, body
-  composition. Sleep stages need our own algorithm (from heart rate + motion) or Samsung's SDK
-  (below).
+- Permissions: `ACTIVITY_RECOGNITION` for steps and sleep state, `BODY_SENSORS` for heart rate, and
+  background body sensors for passive heart rate. Apps targeting Android 16 / Wear OS 6 use new ones
+  like `android.permission.health.READ_HEART_RATE` instead (to check).
+- Its data types don't include sleep stages, SpO2 trends, HRV, skin temperature, ECG or body
+  composition. Sleep stages would need our own algorithm (from heart rate and motion) or Samsung's SDK.
 
-## 2. Getting data from the watch to the phone
+## Getting data from the watch to the phone
 
-### Wearable Data Layer (Google Play services)
-- Uses the paired Bluetooth link when there is one. **When Bluetooth is unavailable it
-  routes through Google's servers** (end-to-end encrypted). Google's own words: "Assume that
-  data transmitted using Data Layer may at some point use Google-owned servers."
-- Needs Google Play services on both sides, and the same package name and signing key on
-  watch and phone (only our two apps can read it).
-- Google says it is the only supported channel and not to open your own sockets.
+The Wearable Data Layer (Google Play services) uses the paired Bluetooth link when there is one. When
+Bluetooth is unavailable it goes through Google's servers, end-to-end encrypted. Google's own words:
+"Assume that data transmitted using Data Layer may at some point use Google-owned servers." So as it
+comes, it doesn't meet "nothing leaves the phone". It needs Google Play services on both sides and
+the same package name and signing key on watch and phone, so only our two apps can read the data.
+Google says it is the only supported channel and not to open your own sockets.
 
-So Data Layer **doesn't meet "nothing leaves the phone"** as is: data is encrypted on the
-way, but it can pass Google's servers, and that isn't under our control.
+That leaves these options:
 
-### Options
-1. **Data Layer, only to a directly connected phone.** Send only when `NodeClient` reports
-   the phone as `isNearby` (directly connected), and keep data queued on the watch otherwise.
-   Easiest to build. Needs checking: whether "nearby" really guarantees no cloud hop.
-2. **Our own Bluetooth LE link** (watch app as GATT server, phone app connects). No Google
-   Play services, provably local, and OpenPad already has BLE code to borrow. More work:
-   pairing, reconnects, batching, and Android's background limits on both ends. Against
-   Google's advice, but nothing forbids it.
-3. **Watch writes to Health Connect itself.** Not available on Wear OS today as far as the
-   docs show; Google's samples send data to the phone app, which writes to Health Connect.
+1. **Data Layer, only to a directly connected phone.** Send only when `NodeClient` reports the phone
+   as `isNearby`, and queue on the watch otherwise. Easiest to build. We'd have to check that
+   "nearby" really rules out a hop through the cloud.
+2. **Our own Bluetooth LE link**, with the watch app as GATT server and the phone app connecting. No
+   Google Play services, provably local, and OpenPad has BLE code to borrow. It's more work: pairing,
+   reconnects, batching, and Android's background limits on both ends. It goes against Google's
+   advice, but nothing forbids it.
+3. **The watch writes to Health Connect itself.** As far as the docs show, that isn't available on
+   Wear OS today. Google's samples send data to the phone app, which writes it to Health Connect.
 
-Whichever route, the phone app writes what arrives into Health Connect (steps, heart rate,
-sleep, exercise, HRV), so the rest of OpenHealth and OpenPad just work. This needs a decision
-from you (see the end).
+With option 1 or 2 the phone app would write what arrives (steps, heart rate, sleep, exercise, HRV)
+into Health Connect, and the rest of OpenHealth and OpenPad would just work.
 
-## 3. Battery
+## Battery
 
-Not measured yet: needs the watch. Health Services' passive mode is the battery-friendly
-path (sensor settings tuned by the platform, batched delivery); MeasureClient and long
-exercise sessions cost the most. Plan: run a passive-only test build for a few days with
-Samsung Health's continuous heart rate set the same way, and compare the battery graph.
+Not measured; that needs the watch. Passive mode should be the cheap path, because the platform tunes
+the sensors and delivers in batches. `MeasureClient` and long exercise sessions cost the most. The
+plan is to run a passive-only test build for a few days, with Samsung Health's continuous heart rate
+set the same way, and compare the battery graphs.
 
-## 4. Samsung Health Sensor SDK
+## Samsung Health Sensor SDK
 
-- Gives what Health Services doesn't: raw PPG (green, infrared, red), heart rate with
-  beat-to-beat intervals (for HRV), skin temperature, accelerometer (continuous trackers);
-  BIA body composition and ECG on demand. Galaxy Watch4 and later, on the watch only, not on
-  emulators. Samsung says its data is "for fitness and wellness" only, not diagnosis.
-- **Development works without approval** in the SDK's developer mode ("intended only for
-  testing or debugging"). **Distributing** an app needs the Samsung Partner Program (package
-  name + SHA-256 of the signing key); no criteria, fees or terms are published.
-- The SDK "does not share data with Samsung Health". The docs say nothing about network use
-  or a Samsung account: to confirm by reading the SDK licence and by testing with the watch
-  offline. Our app would hold no INTERNET permission either way.
-- For a private app on your own watch, developer mode may be enough; for a release to
-  others, partner approval is needed.
+This gives what Health Services doesn't: raw PPG (green, infrared, red), heart rate with beat-to-beat
+intervals (for HRV), skin temperature and accelerometer all the time, and BIA body composition and
+ECG on demand. It needs a Galaxy Watch4 or later and doesn't run on emulators. Samsung says the data
+is "for fitness and wellness" only, not diagnosis.
 
-## 5. What can't be replaced (decision for you)
+Developing works without approval in the SDK's developer mode ("intended only for testing or
+debugging"), which may be enough for a private app on your own watch. Distributing an app needs the
+Samsung Partner Program (package name and SHA-256 of the signing key). Samsung publishes no criteria,
+fees or terms for it.
+
+The SDK "does not share data with Samsung Health". The docs say nothing about network use or a
+Samsung account, so read the licence and test with the watch offline. Our app would have no INTERNET
+permission either way.
+
+## What can't be replaced
 
 | Feature | Why | Proposal |
 |---|---|---|
-| ECG, blood pressure | Samsung Health Monitor: certified medical apps | Keep Samsung's app for these, or drop them |
-| Sleep stages | Samsung's algorithm | Own simple stages from heart rate + motion, or stages via the Sensor SDK |
-| Energy score | Samsung's algorithm | Drop; OpenHealth's HRV trend covers some of it |
-| Body composition (BIA) | Sensor SDK, on demand | Possible with the SDK; otherwise keep entering weight by hand |
-| Steps, heart rate, calories, floors, workouts | Health Services | Replace |
+| ECG, blood pressure | Certified medical apps (Samsung Health Monitor) | Keep Samsung's app for these, or drop them |
+| Sleep stages | Samsung's algorithm | Simple stages of our own from heart rate and motion, or via the Sensor SDK |
+| Energy score | Samsung's algorithm | Drop; the HRV trend covers some of it |
+| Body composition (BIA) | Sensor SDK only, on demand | Use the SDK, or keep entering weight by hand |
 
-## Open decisions (yours)
-- Data path: option 1 (Data Layer, nearby only) or 2 (own BLE link)?
-- Use the Samsung Health Sensor SDK in developer mode, or stick to Health Services only?
-- Which of the features in section 5 to drop.
+Health Services can replace steps, heart rate, calories, floors and workouts.
+
+The decisions still open are in [TODO.md](../TODO.md).
 
 ## Sources
+
 - [Health Services on Wear OS](https://developer.android.com/health-and-fitness/guides/health-services)
 - [Passive data updates](https://developer.android.com/health-and-fitness/guides/health-services/monitor-background)
 - [Data Layer API overview](https://developer.android.com/training/wearables/data/overview)

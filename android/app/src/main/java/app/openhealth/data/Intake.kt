@@ -11,6 +11,7 @@ const val ML_PER_FL_OZ = 29.5735295625
 /** One glass: 250 ml, or 8 fl oz with miles · lb. */
 fun glassMl(imperial: Boolean): Double = if (imperial) 8 * ML_PER_FL_OZ else 250.0
 
+/** Saved by OpenHealth, so it can be taken back here. */
 private fun mine(pkg: String) = pkg.startsWith("app.openhealth")
 
 data class WaterEntry(val id: String, val at: Instant, val ml: Double, val pkg: String) {
@@ -24,8 +25,7 @@ data class FoodEntry(val id: String, val at: Instant, val name: String?, val kca
     val label: String get() = name?.trim()?.takeIf { it.isNotEmpty() } ?: mealName(meal) ?: "Food"
 }
 
-/** One day's water and food; [canWater] / [canFood] say whether reading them is allowed. */
-data class Intake(val canWater: Boolean, val canFood: Boolean, val water: List<WaterEntry>, val food: List<FoodEntry>) {
+data class Intake(val water: List<WaterEntry>, val food: List<FoodEntry>) {
     val waterMl: Double get() = water.sumOf { it.ml }
     /** Total calories, or null when no entry has any. */
     val kcal: Double? get() = food.mapNotNull { it.kcal }.takeIf { it.isNotEmpty() }?.sum()
@@ -54,18 +54,16 @@ fun defaultMeal(t: LocalTime): Int = when {
     else -> M.MEAL_TYPE_SNACK
 }
 
-/** "750 ml", "1.25 L", or "42 fl oz". */
 fun fmtVolume(ml: Double, imperial: Boolean): String = when {
     imperial -> "${Math.round(ml / ML_PER_FL_OZ)} fl oz"
     ml < 1000 -> "${Math.round(ml)} ml"
     else -> "%.2f".format(ml / 1000).trimEnd('0').trimEnd('.', ',') + " L"
 }
 
-/** Glasses in [ml], rounded: "1 glass", "5 glasses". */
 fun fmtGlasses(ml: Double, imperial: Boolean): String {
     val n = Math.round(ml / glassMl(imperial))
     return if (n == 1L) "1 glass" else "$n glasses"
 }
 
 /** Calories typed in: a whole or decimal number from 1 to 5,000, else null. */
-fun parseKcal(s: String): Double? = s.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it in 1.0..5000.0 }
+fun parseKcal(s: String): Double? = parseNumber(s)?.takeIf { it in 1.0..5000.0 }

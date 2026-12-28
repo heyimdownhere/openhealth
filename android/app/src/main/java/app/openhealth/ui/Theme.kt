@@ -15,7 +15,7 @@ import app.openhealth.data.ThemeChoice
 data class Pal(
     val bg: Color, val panel: Color, val panel2: Color, val line: Color,
     val text: Color, val dim: Color, val accent: Color, val onAccent: Color,
-    val stop: Color, val warn: Color, val ok: Color = Color(0xFF30D158),
+    val stop: Color, val warn: Color,
 )
 
 val Oled = Pal(

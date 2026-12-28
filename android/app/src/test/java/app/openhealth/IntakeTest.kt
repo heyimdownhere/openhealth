@@ -11,7 +11,7 @@ class IntakeTest {
     private val t0 = Instant.parse("2026-12-10T12:00:00Z")
 
     @Test fun `water totals and the last glass OpenHealth saved`() {
-        val i = Intake(true, true, listOf(
+        val i = Intake(listOf(
             WaterEntry("a", t0, 250.0, "app.openhealth"),
             WaterEntry("b", t0.plusSeconds(60), 500.0, "com.sec.android.app.shealth"),
             WaterEntry("c", t0.plusSeconds(30), 250.0, "app.openhealth.debug"),
@@ -19,7 +19,7 @@ class IntakeTest {
         assertEquals(1000.0, i.waterMl, 1e-9)
         assertEquals("c", i.lastWater?.id) // newest of our own, not Samsung Health's
         assertNull(i.kcal)
-        assertNull(Intake(true, true, listOf(WaterEntry("b", t0, 1.0, "x")), emptyList()).lastWater)
+        assertNull(Intake(listOf(WaterEntry("b", t0, 1.0, "x")), emptyList()).lastWater)
     }
 
     @Test fun `food calories and labels`() {
@@ -28,7 +28,7 @@ class IntakeTest {
             FoodEntry("b", t0, null, 600.0, MealType.MEAL_TYPE_LUNCH, "com.sec.android.app.shealth"),
             FoodEntry("c", t0, "  ", null, MealType.MEAL_TYPE_UNKNOWN, "x"),
         )
-        val i = Intake(true, true, emptyList(), food)
+        val i = Intake(emptyList(), food)
         assertEquals(920.0, i.kcal!!, 1e-9)
         assertEquals(listOf("Oatmeal", "Lunch", "Food"), food.map { it.label })
         assertTrue(food[0].mine); assertFalse(food[1].mine)

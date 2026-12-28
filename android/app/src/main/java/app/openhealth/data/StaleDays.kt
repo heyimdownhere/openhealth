@@ -8,12 +8,8 @@ import java.time.LocalDate
 class StaleDays {
     private val stale = HashSet<LocalDate>()
 
-    /** After a refresh: every day in [cached] needs reading again. */
     fun markAll(cached: Collection<LocalDate>) { stale += cached }
 
-    fun isStale(d: LocalDate): Boolean = d in stale
-
-    /** [d] was just read. */
     fun read(d: LocalDate) { stale -= d }
 
     /** Read [d] when it isn't [cached] yet, or when it's stale. */

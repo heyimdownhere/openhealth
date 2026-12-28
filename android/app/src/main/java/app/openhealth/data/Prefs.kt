@@ -5,7 +5,7 @@ import java.time.LocalDate
 
 enum class ThemeChoice { AUTO, OLED, NAVY }
 
-/** Cards that can be hidden in Settings Steps are always shown. */
+/** Cards that can be hidden in Settings. Steps are always shown. */
 enum class Card(val label: String) {
     ACTIVITY("Distance, calories, workout time"),
     SLEEP("Sleep"),
@@ -50,7 +50,6 @@ class Prefs(context: Context) {
         get() = p.getInt("reminder.minute", REMINDER_DEFAULT).takeIf { it in REMINDER_RANGE } ?: REMINDER_DEFAULT
         set(v) = p.edit().putInt("reminder.minute", v.coerceIn(REMINDER_RANGE)).apply()
 
-    /** Own phone step counting (off until turned on; for when Samsung Health doesn't count phone steps). */
     var phoneStepsOn: Boolean
         get() = p.getBoolean("phonesteps.on", false)
         set(v) = p.edit().putBoolean("phonesteps.on", v).apply()
@@ -69,7 +68,6 @@ class Prefs(context: Context) {
         get() = p.getString("phonesteps.problem", null)?.let { n -> PhoneStepsProblem.entries.firstOrNull { it.name == n } }
         set(v) = p.edit().putString("phonesteps.problem", v?.name).apply()
 
-    /** Cards hidden from the day screen (Settings → Cards). */
     var hidden: Set<Card>
         get() = parseHidden(p.getStringSet("hidden.cards", null))
         set(v) = p.edit().putStringSet("hidden.cards", v.map { it.name }.toSet()).apply()
