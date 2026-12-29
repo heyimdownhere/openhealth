@@ -63,7 +63,7 @@ fun ColumnScope.HealthPage(v: DayView, isToday: Boolean, today: LocalDate, state
     // Watch prompts only matter if some watch card is still shown.
     if (s.shows(Card.SLEEP) || s.shows(Card.HEART) || s.shows(Card.HRV)) {
         if (state.watchMissing) PromptCard("See your watch and body data",
-            "Heart rate, sleep, blood oxygen, weight and body fat from your Galaxy Watch, read from Health Connect. Read only, stays on this phone.",
+            "Heart rate, sleep, blood oxygen, weight and body fat from your Galaxy Watch, read from Health Connect. Allow also asks to save the height, weight, water and food you enter there. It all stays on this phone.",
             "Allow", actions::connect)
         else if (isToday && v.vitals == Vitals())
             Note("No heart rate or sleep from your watch yet. Samsung Health shares them with Health Connect when it syncs; opening it usually helps.")
