@@ -458,7 +458,8 @@ private fun Workouts(list: List<Workout>, s: Settings, actions: Actions) {
 
 @Composable
 private fun WorkoutSheet(w: Workout, s: Settings, actions: Actions, onDismiss: () -> Unit) {
-    val stats by produceState<WorkoutStats?>(null, w) { value = actions.workoutStats(w) }
+    var reading by remember(w) { mutableStateOf(true) }
+    val stats by produceState<WorkoutStats?>(null, w) { value = actions.workoutStats(w); reading = false }
     Sheet(w.name, onDismiss, details = true) {
         val day = mediumDate(w.start.atZone(ZoneId.systemDefault()).toLocalDate())
         Note("$day · ${shortTime(w.start)} – ${shortTime(w.end)} · ${w.source}", size = 14.sp)
@@ -477,7 +478,7 @@ private fun WorkoutSheet(w: Workout, s: Settings, actions: Actions, onDismiss: (
                 Text(value, style = Numbers, fontSize = 17.sp)
             }
         }
-        if (st == null) Hint("Reading details…")
+        if (st == null) Hint(if (reading) "Reading details…" else "Couldn't read the details. Close this and tap the workout to try again.")
     }
 }
 
