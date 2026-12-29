@@ -29,6 +29,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.Period
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.reflect.KClass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -160,9 +161,10 @@ class HealthRepo(private val ctx: Context) {
     /** Heart rate, last night's sleep and blood oxygen for [date], side by side; parts not allowed or empty are null. */
     private suspend fun vitals(date: LocalDate, granted: Set<String>, zone: ZoneId): Vitals = bg {
         val range = range(date, zone)
+        val error = AtomicReference<String?>()
         fun <T> part(type: KClass<out Record>, read: suspend () -> T?) = async {
             if (canRead(type) !in granted) null
-            else runCatching { read() }.onFailure { lastVitalsError = it.javaClass.simpleName }.getOrNull()
+            else runCatching { read() }.onFailure { error.set(it.javaClass.simpleName) }.getOrNull()
         }
         val heart = part(HeartRateRecord::class) { heart(date, range, canRead(RestingHeartRateRecord::class) in granted, zone) }
         val sleep = part(SleepSessionRecord::class) { sleep(date, zone) }
@@ -170,7 +172,7 @@ class HealthRepo(private val ctx: Context) {
             client.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, range)).records
                 .map { it.percentage.value }.takeIf { it.isNotEmpty() }?.average()
         }
-        Vitals(heart.await(), sleep.await(), spo2.await())
+        Vitals(heart.await(), sleep.await(), spo2.await()).also { lastVitalsError = error.get() }
     }
 
     private suspend fun heart(date: LocalDate, range: TimeRangeFilter, resting: Boolean, zone: ZoneId): HeartDay? {
