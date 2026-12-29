@@ -400,9 +400,11 @@ class MainActivity : ComponentActivity(), Actions {
     /** Health Connect permissions granted at the last check, passed to every read. */
     private var granted: Set<String> = emptySet()
 
-    /** The current grants (kept for later reads); empty if they can't be read. */
+    /** The current grants (kept for later reads). If they can't be read, even on a second try, the last known ones. */
     private suspend fun checkGranted(): Set<String> {
-        val g = attempt { repo.granted() }.getOrNull() ?: return emptySet()
+        val g = optional("hc.granterror") { repo.granted() }.getOrNull()
+            ?: run { delay(500); optional("hc.granterror") { repo.granted() }.getOrNull() }
+            ?: return granted.ifEmpty { Reads.granted.orEmpty() }
         // The widget skips its background read when that isn't allowed.
         val background = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in g
         if (prefs.backgroundRead != background) prefs.backgroundRead = background
