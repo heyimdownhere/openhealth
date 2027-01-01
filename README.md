@@ -62,3 +62,7 @@ Builds that make an APK need signing keys in `android/keystore.properties` (neve
 `debug.` prefix for debug.
 
 The app is Kotlin and Compose with no third-party SDKs. Open items are in [TODO.md](TODO.md).
+
+## Licence
+
+GPL-3.0. See [LICENSE](LICENSE).
